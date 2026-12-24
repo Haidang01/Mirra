@@ -1,0 +1,91 @@
+name: CI (Windows x64 GNU — Build, Portable Tests & Native Media Probe)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-gnu-ci:
+    name: Build, Lint & Portable Tests (Windows x64 GNU)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout exact SHA (read-only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust GNU toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1-x86_64-pc-windows-gnu"
+          targets: x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      - name: Provision pinned MinGW compiler and binutils
+        shell: pwsh
+        run: .\scripts\install-ci-windows-tools.ps1
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          key: windows-2022-gnu-${{ hashFiles('rust-toolchain.toml', 'scripts/install-ci-windows-tools.ps1') }}
+
+      - name: Verify build environment & lockfile contract
+        shell: pwsh
+        run: |
+          .\scripts\verify-build-env.ps1 -ExpectedTarget x86_64-pc-windows-gnu
+
+      - name: Check formatting (rustfmt)
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Static analysis (clippy)
+        shell: pwsh
+        run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu
+
+      - name: Run portable workspace unit tests (codec-independent)
+        shell: pwsh
+        run: cargo test --locked --workspace --lib --target x86_64-pc-windows-gnu
+
+      - name: Run CLI tests
+        shell: pwsh
+        run: cargo test --locked --bin mirra --target x86_64-pc-windows-gnu
+
+      - name: Run portable media harness & fault-injection tests
+        shell: pwsh
+        run: cargo test --locked -p mirra-video --test native_media --target x86_64-pc-windows-gnu
+
+      - name: Advisory native Windows Media Foundation capability probe (never hides init/decode errors)
+        shell: pwsh
+        run: |
+          .\scripts\test-native-media.ps1 -Policy advisory -Codecs h264,hevc -Target x86_64-pc-windows-gnu -ReportDir target\native-media-reports
+
+      - name: Upload native media advisory reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-native-media-reports-${{ github.sha }}
+          path: target/native-media-reports/
+          if-no-files-found: warn
+
+      - name: Build Debug & Release binaries (locked GNU)
+        shell: pwsh
+        run: |
+          cargo build --locked --bin mirra --target x86_64-pc-windows-gnu
+          cargo build --locked --release --bin mirra --target x86_64-pc-windows-gnu
+
+      - name: Validate Release PE resources, version & direct imports (no eager mfplat.dll)
+        shell: pwsh
+        run: |
+          .\scripts\verify-build-env.ps1 -ExpectedTarget x86_64-pc-windows-gnu -BinaryPath target\x86_64-pc-windows-gnu\release\mirra.exe -ForbidImports mfplat.dll

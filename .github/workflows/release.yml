@@ -1,0 +1,246 @@
+name: Manual Release Candidate Build, Validation & Gated Publish (Windows x64)
+
+# Production Readiness Contract:
+# - Manual workflow_dispatch ONLY (no premature tag push or automatic publish).
+# - Top-level permissions are strictly read-only (`contents: read`).
+# - Build, test, PE audit, SBOM/licensing compliance, packaging, and artifact validation
+#   ALL complete BEFORE any tag creation or GitHub Release publication.
+# - Publishing runs in a separate protected environment (`production-release`) with
+#   explicit human approval and verifies exact candidate digests before mutating refs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: "Exact SemVer version matching Cargo.toml (e.g. 0.0.1)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build, validate & upload candidate artifacts WITHOUT creating GitHub Release"
+        required: true
+        default: false
+        type: boolean
+      draft_release:
+        description: "Publish GitHub Release as Draft (keeps private until license clearance & final review)"
+        required: true
+        default: true
+        type: boolean
+      embed_libavcodec:
+        description: "Embed Minimal LGPL libavcodec statically for out-of-the-box iPhone audio (same as local Single-EXE)"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirra-release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  build-and-validate:
+    name: Build, Test, Compliance & Candidate Validation (Read-Only)
+    runs-on: windows-2022
+    outputs:
+      release_version: ${{ steps.check_version.outputs.version }}
+      release_tag: ${{ steps.check_version.outputs.tag }}
+      source_sha: ${{ steps.check_version.outputs.source_sha }}
+    steps:
+      - name: Checkout exact SHA (read-only, no persisted credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate requested SemVer matches Cargo.toml and tag does not collide
+        id: check_version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.target_version }}
+        run: |
+          $ver = $env:INPUT_VERSION.Trim().TrimStart("v")
+          if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+            throw "Invalid target_version '$($env:INPUT_VERSION)'. Expected strict SemVer X.Y.Z."
+          }
+          foreach ($part in @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])) {
+            if ($part -gt 65535) { throw "Version component $part exceeds Windows PE u16 limit (65535)." }
+          }
+          $cargoToml = Get-Content "Cargo.toml" -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "Could not parse workspace version from Cargo.toml"
+          }
+          $cargoVer = $Matches[1]
+          if ($cargoVer -ne $ver) {
+            throw "Version mismatch: Cargo.toml has '$cargoVer' but workflow input target_version is '$ver'. Commit the version bump on main before dispatching release."
+          }
+          $tag = "v$ver"
+          & git rev-parse --verify "refs/tags/$tag" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Ref collision: tag '$tag' already exists! Never overwrite an existing release tag."
+          }
+          $sha = (& git rev-parse HEAD).Trim()
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "source_sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "[OK] Candidate validated: version=$ver tag=$tag sha=$sha"
+
+      - name: Install pinned Rust GNU toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1-x86_64-pc-windows-gnu"
+          targets: x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      - name: Provision pinned MinGW and Inno Setup compilers
+        shell: pwsh
+        run: .\scripts\install-ci-windows-tools.ps1 -IncludeInnoSetup
+
+      - name: Build Minimal LGPL FFmpeg n7.1.1 static libavcodec (optional out-of-the-box audio)
+        if: ${{ inputs.embed_libavcodec == true }}
+        shell: pwsh
+        run: .\scripts\build-ci-libavcodec.ps1
+
+      - name: Cache Cargo dependencies (build job only)
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          key: release-windows-2022-gnu-${{ hashFiles('rust-toolchain.toml', 'scripts/install-ci-windows-tools.ps1') }}
+
+      - name: Verify build environment, lockfile and installer compiler
+        shell: pwsh
+        run: .\scripts\verify-build-env.ps1 -ExpectedTarget x86_64-pc-windows-gnu -RequireIscc
+
+      - name: Check formatting & static analysis
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu
+
+      - name: Advisory native WMF probe (records skip if absent, fails on broken init/decode)
+        shell: pwsh
+        run: |
+          .\scripts\test-native-media.ps1 -Policy advisory -Codecs h264,hevc -Target x86_64-pc-windows-gnu -ReportDir dist\native-media-reports
+
+      - name: Build once, enforce compliance gate, package & validate candidate artifacts
+        shell: pwsh
+        env:
+          IS_DRY_RUN: ${{ inputs.dry_run }}
+          IS_DRAFT: ${{ inputs.draft_release }}
+          EMBED_LIBAVCODEC: ${{ inputs.embed_libavcodec }}
+        run: |
+          $releaseParams = @{
+            Target           = "x86_64-pc-windows-gnu"
+            PackageOnly      = $true
+            RequireInstaller = $true
+          }
+          if ($env:EMBED_LIBAVCODEC -eq "true") {
+            $releaseParams.CargoFeatures = "experimental-libavcodec-static"
+          }
+          if ($env:IS_DRY_RUN -ne "true" -and $env:IS_DRAFT -ne "true") {
+            # Fail closed on F25 / F14 distribution holds for direct public (non-draft) releases
+            $releaseParams.RequireComplianceGate = $true
+          }
+          & .\scripts\release.ps1 @releaseParams
+
+      - name: Upload immutable release candidate bundle & reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mirra-candidate-${{ steps.check_version.outputs.tag }}-${{ steps.check_version.outputs.source_sha }}
+          path: |
+            dist/Mirra-${{ steps.check_version.outputs.tag }}-windows-x64-setup.exe
+            dist/Mirra-${{ steps.check_version.outputs.tag }}-windows-x64-portable.zip
+            dist/mirra-${{ steps.check_version.outputs.tag }}-windows-x64.exe
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+            dist/sbom.cdx.json
+            dist/artifact-manifest.json
+            dist/compliance-report.json
+            dist/native-media-reports/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Gated Tag & GitHub Release Publication
+    needs: build-and-validate
+    if: ${{ inputs.dry_run == false }}
+    runs-on: windows-2022
+    environment: production-release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout exact validated SHA (no cache)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.build-and-validate.outputs.source_sha }}
+          fetch-depth: 0
+
+      - name: Download immutable release candidate artifacts
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: mirra-candidate-${{ needs.build-and-validate.outputs.release_tag }}-${{ needs.build-and-validate.outputs.source_sha }}
+          path: dist
+
+      - name: Provision pinned binutils for artifact verification
+        shell: pwsh
+        run: .\scripts\install-ci-windows-tools.ps1
+
+      - name: Re-verify artifact digests, manifest SHA & compliance gate before tagging
+        shell: pwsh
+        env:
+          REL_VER: ${{ needs.build-and-validate.outputs.release_version }}
+          REL_TAG: ${{ needs.build-and-validate.outputs.release_tag }}
+          REL_SHA: ${{ needs.build-and-validate.outputs.source_sha }}
+          IS_DRAFT: ${{ inputs.draft_release }}
+        run: |
+          $manifest = Get-Content "dist\artifact-manifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.source_sha -ne $env:REL_SHA) {
+            throw "Candidate manifest SHA mismatch: manifest=$($manifest.source_sha) expected=$($env:REL_SHA)"
+          }
+          $compliance = Get-Content "dist\compliance-report.json" -Raw | ConvertFrom-Json
+          if (-not $compliance.gate_passed) {
+            if ($env:IS_DRAFT -eq "true") {
+              Write-Warning "Compliance gate has pending holds (allowed for PRIVATE DRAFT release only). Do NOT publish publicly until license clearance is complete."
+            } else {
+              throw "Compliance gate was not passed; refusing to publish public release."
+            }
+          }
+          .\scripts\validate-release-artifacts.ps1 -DistDir dist -ExpectedVersion $env:REL_VER -RequireInstaller
+
+          # Verify tag still does not exist right before atomic creation
+          & git ls-remote --exit-code --tags origin "refs/tags/$($env:REL_TAG)" | Out-Null
+          $tagLookupExit = $LASTEXITCODE
+          if ($tagLookupExit -eq 0) {
+            throw "Remote tag $($env:REL_TAG) already exists; aborting to prevent overwrite."
+          }
+          if ($tagLookupExit -ne 2) {
+            throw "Could not verify remote tag absence (git ls-remote exited $tagLookupExit)."
+          }
+          $global:LASTEXITCODE = 0
+
+          if ($env:IS_DRAFT -ne "true") {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a $env:REL_TAG $env:REL_SHA -m "Release $($env:REL_TAG)"
+            git push origin $env:REL_TAG
+          } else {
+            Write-Host "[INFO] Draft release selected: skipping premature public git tag push (GitHub creates tag on Publish)."
+            exit 0
+          }
+
+      - name: Publish GitHub Release from verified candidate artifacts
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          tag_name: ${{ needs.build-and-validate.outputs.release_tag }}
+          target_commitish: ${{ needs.build-and-validate.outputs.source_sha }}
+          name: "Mirra ${{ needs.build-and-validate.outputs.release_tag }} — Windows x64"
+          body_path: dist/RELEASE_NOTES.md
+          draft: ${{ inputs.draft_release }}
+          prerelease: false
+          files: |
+            dist/Mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64-setup.exe
+            dist/Mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64-portable.zip
+            dist/mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64.exe
+            dist/SHA256SUMS.txt
+            dist/sbom.cdx.json
+            dist/artifact-manifest.json
+            dist/compliance-report.json

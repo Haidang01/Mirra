@@ -1,0 +1,27 @@
+[package]
+name = "mirra-window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+chrono.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+mirra-core.workspace = true
+mirra-diagnostics.workspace = true
+mirra-input.workspace = true
+image.workspace = true
+lucide-icons.workspace = true
+pollster.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+zune-jpeg.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true

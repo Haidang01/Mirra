@@ -1,0 +1,232 @@
+use crate::adaptive::StreamingProfile;
+use crate::file_bridge::{FileBridgeTransportMode, MediaViewMode};
+use crate::i18n::AppLanguage;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportPreference {
+    Auto,
+    Usb,
+    Wifi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoBackendPreference {
+    Auto,
+    Airplay,
+    Mjpeg,
+    Mock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiThemeMode {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MirraConfig {
+    pub transport: TransportPreference,
+    pub video_backend: VideoBackendPreference,
+    pub usbmuxd_addr: String,
+    pub wda_device_port: u16,
+    pub wda_local_port: u16,
+    pub wda_mjpeg_device_port: u16,
+    pub wda_mjpeg_local_port: u16,
+    pub airplay_name: String,
+    pub airplay_rtsp_port: u16,
+    pub airplay_mirror_port: u16,
+    pub target_fps: u32,
+    pub max_width: Option<u32>,
+    pub enable_audio: bool,
+    pub audio_volume: f32,
+    pub audio_muted: bool,
+    pub audio_output_device: Option<String>,
+    pub auto_mute_iphone_on_connect: bool,
+    pub enable_clipboard_sync: bool,
+    pub vietnamese_input_mode: VietnameseInputMode,
+    pub right_click_action: RightClickAction,
+    pub default_phone_height: f64,
+    pub default_always_on_top: bool,
+    pub ui_theme: UiThemeMode,
+    /// See-through window with blur, where Windows supports it.
+    pub ui_glass: bool,
+    pub streaming_profile: StreamingProfile,
+    pub file_bridge_export_dir: Option<String>,
+    pub file_bridge_default_app: Option<String>,
+    pub file_bridge_default_dir: Option<String>,
+    pub file_bridge_transport: FileBridgeTransportMode,
+    /// Preferred display layout (`Grid` or `List`) for the `Ảnh & Video` browser.
+    #[serde(default)]
+    pub file_bridge_media_view: MediaViewMode,
+    /// Preferred UI language (`auto` detects from Windows locale, or explicit `vi` / `en`).
+    pub language: AppLanguage,
+    /// Start the wireless connection as soon as the app opens.
+    pub connect_on_start: bool,
+    /// Show the first-time steps on the start screen. Turned off by the first success.
+    pub show_guide: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VietnameseInputMode {
+    /// Transcode Vietnamese Unicode to VNI HID keystrokes (`e61`, `d9`, `uo75`), matching
+    /// iOS's default Vietnamese hardware keyboard with zero `dtpasteboardd` prompts.
+    #[default]
+    Vni,
+    /// Transcode Vietnamese Unicode to Telex HID keystrokes (`ees`, `dd`, `uowj`).
+    Telex,
+    /// Inject Unicode via CoreDevice `PasteboardService` (`dtpasteboardd`) + `Cmd+V`.
+    Pasteboard,
+}
+
+impl VietnameseInputMode {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Vni => 0,
+            Self::Telex => 1,
+            Self::Pasteboard => 2,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Telex,
+            2 => Self::Pasteboard,
+            _ => Self::Vni,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightClickAction {
+    EdgeSwipeBack,
+    Home,
+    None,
+}
+
+impl Default for MirraConfig {
+    fn default() -> Self {
+        Self {
+            transport: TransportPreference::Auto,
+            video_backend: VideoBackendPreference::Auto,
+            usbmuxd_addr: "127.0.0.1:27015".to_string(),
+            wda_device_port: 8100,
+            wda_local_port: 8100,
+            wda_mjpeg_device_port: 9100,
+            wda_mjpeg_local_port: 9100,
+            airplay_name: "Mirra".to_string(),
+            airplay_rtsp_port: 7000,
+            airplay_mirror_port: 7100,
+            target_fps: 60,
+            max_width: None,
+            enable_audio: true,
+            audio_volume: 0.90,
+            audio_muted: false,
+            audio_output_device: None,
+            auto_mute_iphone_on_connect: true,
+            enable_clipboard_sync: true,
+            vietnamese_input_mode: VietnameseInputMode::Telex,
+            right_click_action: RightClickAction::EdgeSwipeBack,
+            default_phone_height: 560.0,
+            default_always_on_top: false,
+            ui_theme: UiThemeMode::Dark,
+            ui_glass: true,
+            streaming_profile: StreamingProfile::Auto,
+            file_bridge_export_dir: None,
+            file_bridge_default_app: None,
+            file_bridge_default_dir: None,
+            file_bridge_transport: FileBridgeTransportMode::Auto,
+            file_bridge_media_view: MediaViewMode::Grid,
+            language: AppLanguage::Vi,
+            connect_on_start: false,
+            show_guide: true,
+        }
+    }
+}
+
+impl MirraConfig {
+    /// Returns `%LOCALAPPDATA%\Mirra\config.json` (or `~/.mirra/config.json`) via CWD-independent policy.
+    pub fn config_path() -> PathBuf {
+        crate::platform_paths::app_data_dir().join("config.json")
+    }
+
+    pub fn load_or_default() -> Self {
+        let path = Self::config_path();
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| Self::from_json(&s))
+            .unwrap_or_default()
+    }
+
+    fn from_json(json: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(json).ok()?;
+        // Settings from before the wireless connection were made for the cable, where the phone
+        // expects VNI. Over Bluetooth it offers Telex.
+        let is_from_cable_days = value.get("show_guide").is_none();
+        let mut config: Self = serde_json::from_value(value).ok()?;
+        if is_from_cable_days && config.vietnamese_input_mode == VietnameseInputMode::Vni {
+            config.vietnamese_input_mode = VietnameseInputMode::Telex;
+        }
+        // The old default filled a laptop screen from top to bottom.
+        if is_from_cable_days && config.default_phone_height == 820.0 {
+            config.default_phone_height = Self::default().default_phone_height;
+        }
+        Some(config)
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::config_path();
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::platform_paths::atomic_write_file(&path, json.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_config_without_streaming_profile_to_auto_default() {
+        let legacy_json = r#"{
+            "transport": "auto",
+            "video_backend": "auto",
+            "target_fps": 60,
+            "ui_theme": "dark"
+        }"#;
+        let cfg: MirraConfig = serde_json::from_str(legacy_json).expect("legacy config must parse");
+        assert_eq!(cfg.streaming_profile, StreamingProfile::Auto);
+        assert_eq!(cfg.target_fps, 60);
+        assert!(cfg.enable_audio);
+        assert!((cfg.audio_volume - 0.90).abs() < 1e-6);
+        assert!(!cfg.audio_muted);
+        assert!(cfg.audio_output_device.is_none());
+        assert_eq!(cfg.language, AppLanguage::Vi);
+        assert!(cfg.auto_mute_iphone_on_connect);
+        assert_eq!(cfg.vietnamese_input_mode, VietnameseInputMode::Telex);
+    }
+
+    #[test]
+    fn only_settings_from_cable_days_move_to_telex() {
+        let old = MirraConfig::from_json(r#"{"vietnamese_input_mode":"vni","language":"en"}"#);
+        let old = old.unwrap();
+        assert_eq!(old.vietnamese_input_mode, VietnameseInputMode::Telex);
+        assert_eq!(old.language, AppLanguage::En);
+        let mut chosen = MirraConfig::default();
+        chosen.vietnamese_input_mode = VietnameseInputMode::Vni;
+        chosen.default_phone_height = 820.0;
+        let json = serde_json::to_string(&chosen).unwrap();
+        let read = MirraConfig::from_json(&json).unwrap();
+        assert_eq!(read.vietnamese_input_mode, VietnameseInputMode::Vni);
+        assert_eq!(read.default_phone_height, 820.0);
+
+        let old = MirraConfig::from_json(r#"{"default_phone_height": 820.0}"#).unwrap();
+        assert_eq!(old.default_phone_height, 560.0);
+    }
+}

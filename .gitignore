@@ -1,0 +1,9 @@
+/target
+/dist
+/.tools
+/.idea/
+**/*.rs.bk
+*.pdb
+*.log
+mirra-screenshot-*.png
+.env

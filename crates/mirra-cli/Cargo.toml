@@ -1,0 +1,33 @@
+[package]
+name = "mirra-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mirra"
+path = "src/main.rs"
+
+[features]
+default = []
+experimental-libavcodec-static = ["mirra-video/experimental-libavcodec-static"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+mirra-core.workspace = true
+mirra-diagnostics.workspace = true
+mirra-input.workspace = true
+mirra-ios.workspace = true
+mirra-tui.workspace = true
+mirra-video.workspace = true
+mirra-window.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Threading"] }

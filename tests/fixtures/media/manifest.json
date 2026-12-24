@@ -1,0 +1,37 @@
+{
+  "schema": "mirra.media_fixture_manifest.v1",
+  "license": "MIT OR Apache-2.0",
+  "provenance": "100% synthetic deterministic Annex-B I_PCM bitstreams authored in-repo for Mirra native codec verification. Contains zero personal, device, or copyrighted media.",
+  "fixtures": [
+    {
+      "id": "synthetic_64x64_h264",
+      "codec": "h264",
+      "profile": "Baseline (profile_idc=66, Level 3.0, 8-bit 4:2:0 I_PCM)",
+      "file": "synthetic_64x64_h264.h264",
+      "bytes": 12406,
+      "sha256": "c18c4d72842363299e31c72463f4d78a709e7605ae14aaceeeea16de3ffe648a",
+      "expected_width": 64,
+      "expected_height": 64,
+      "expected_y": 180,
+      "expected_u": 128,
+      "expected_v": 128,
+      "tolerance": 2,
+      "access_unit_count": 2
+    },
+    {
+      "id": "synthetic_64x64_hevc",
+      "codec": "hevc",
+      "profile": "Main (general_profile_idc=1, Level 3.1, 8-bit 4:2:0 I_PCM)",
+      "file": "synthetic_64x64_hevc.h265",
+      "bytes": 12464,
+      "sha256": "6174bc52134eb72e270b027fe57afbf36f500fb8106c542c73693b4336ada185",
+      "expected_width": 64,
+      "expected_height": 64,
+      "expected_y": 180,
+      "expected_u": 128,
+      "expected_v": 128,
+      "tolerance": 2,
+      "access_unit_count": 2
+    }
+  ]
+}
