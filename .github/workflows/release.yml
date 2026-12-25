@@ -25,11 +25,6 @@ on:
         required: true
         default: true
         type: boolean
-      embed_libavcodec:
-        description: "Embed Minimal LGPL libavcodec statically for out-of-the-box iPhone audio (same as local Single-EXE)"
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -96,10 +91,9 @@ jobs:
         shell: pwsh
         run: .\scripts\install-ci-windows-tools.ps1 -IncludeInnoSetup
 
-      - name: Build Minimal LGPL FFmpeg n7.1.1 static libavcodec (optional out-of-the-box audio)
-        if: ${{ inputs.embed_libavcodec == true }}
+      - name: Build mirra_ffmpeg.dll (HEVC and AAC decoders, LGPL)
         shell: pwsh
-        run: .\scripts\build-ci-libavcodec.ps1
+        run: .\scripts\build-ci-ffmpeg-dll.ps1
 
       - name: Cache Cargo dependencies (build job only)
         uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
@@ -126,15 +120,11 @@ jobs:
         env:
           IS_DRY_RUN: ${{ inputs.dry_run }}
           IS_DRAFT: ${{ inputs.draft_release }}
-          EMBED_LIBAVCODEC: ${{ inputs.embed_libavcodec }}
         run: |
           $releaseParams = @{
             Target           = "x86_64-pc-windows-gnu"
             PackageOnly      = $true
             RequireInstaller = $true
-          }
-          if ($env:EMBED_LIBAVCODEC -eq "true") {
-            $releaseParams.CargoFeatures = "experimental-libavcodec-static"
           }
           if ($env:IS_DRY_RUN -ne "true" -and $env:IS_DRAFT -ne "true") {
             # Fail closed on F25 / F14 distribution holds for direct public (non-draft) releases

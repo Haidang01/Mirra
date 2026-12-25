@@ -27,8 +27,8 @@
 
 ## 3. Production Build, Audio & Benchmarking Rules
 - **Production Release Parity (`release.yml`):**
-  - Static Minimal LGPL FFmpeg `n7.1.1` (`libavcodec.a` + `libavutil.a`, AAC/AAC-ELD decoder only) is built via `.\scripts\build-ci-libavcodec.ps1` (exports `MIRRA_LIBAVCODEC_STATIC_DIR`).
-  - Release binaries enable `--features experimental-libavcodec-static` with `--target x86_64-pc-windows-gnu --release`.
+  - `mirra_ffmpeg.dll` (LGPL FFmpeg 7.1.6, HEVC and AAC/AAC-ELD decoders) is built via `.\scripts\build-ci-ffmpeg-dll.ps1` and ships next to `mirra.exe`. Without it the app has no sound and no HEVC.
+  - Release binaries use the default features with `--target x86_64-pc-windows-gnu --release`.
 - **Benchmarking Discipline:**
   - **Never** benchmark `cargo run` or debug builds as representative performance numbers.
   - Use `.\scripts\benchmark-production-parity.ps1 -BinaryPath <release-exe> -Label <name> -ExpectBackend static ...` (pass `-BranchGuard ""` if testing outside `exp/coredevice-hq-modes`, or set `-BranchGuard main` as appropriate).
