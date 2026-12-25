@@ -1,16 +1,20 @@
 //! Messages drawn on the phone's screen while there is no picture, or a new phone has to pair.
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText};
-use mirra_core::{AirPlayLink, AirPlayStatus, ResolvedLanguage};
-use tokio::sync::watch;
+use mirra_core::{AirPlayLink, AirPlayStatus, PhoneTrust, ResolvedLanguage};
+use std::sync::Arc;
+use tokio::sync::{watch, Notify};
 
 /// Lets the phone window tell how the AirPlay connection is doing.
 #[derive(Debug, Clone)]
 pub struct AirPlayNotices {
     pub status: watch::Receiver<AirPlayStatus>,
+    pub trust: watch::Receiver<PhoneTrust>,
     /// Name to pick on the iPhone.
     pub receiver_name: String,
     pub language: ResolvedLanguage,
+    /// Told when the user clicks to get the picture. `None` if Mirra cannot start the mirroring.
+    pub reconnect: Option<Arc<Notify>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +37,37 @@ impl AirPlayNotices {
         status.link == AirPlayLink::Live && status.screen_off
     }
 
+    /// The picture does not come from the phone that takes the touches.
+    pub(crate) fn is_other_phone(&self) -> bool {
+        *self.trust.borrow() == PhoneTrust::Other
+    }
+
+    /// The phone that belongs to this PC.
+    pub(crate) fn is_known_phone(&self) -> bool {
+        *self.trust.borrow() == PhoneTrust::Known
+    }
+
+    /// Asks for the picture. `false` if there is one, or Mirra cannot get it.
+    pub(crate) fn ask_for_picture(&self) -> bool {
+        let is_missing = {
+            let status = self.status.borrow();
+            status.link != AirPlayLink::Live && status.pin.is_none()
+        };
+        match &self.reconnect {
+            Some(reconnect) if is_missing && self.is_known_phone() => {
+                reconnect.notify_one();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn current(&self) -> Option<Notice> {
         let AirPlayStatus {
             link,
             screen_off,
             pin,
+            ..
         } = self.status.borrow().clone();
         let pick = |vi, en| self.language.pick(vi, en);
         if pin.is_some() {
@@ -45,6 +75,18 @@ impl AirPlayNotices {
                 title: pick("Nhập mã này trên iPhone", "Enter this code on the iPhone"),
                 pin,
                 body: pick("Mỗi iPhone chỉ phải nhập một lần", "Once for each iPhone").into(),
+            });
+        }
+        let trust = *self.trust.borrow();
+        if link == AirPlayLink::Live && trust == PhoneTrust::Other {
+            return Some(Notice {
+                title: pick("Đây là iPhone khác", "This is another iPhone"),
+                pin: None,
+                body: pick(
+                    "Không điều khiển được. Muốn đổi máy: Cài đặt > Quên iPhone",
+                    "It cannot be controlled. To change phones: Settings > Forget iPhone",
+                )
+                .into(),
             });
         }
         if link == AirPlayLink::Live && screen_off {
@@ -59,9 +101,23 @@ impl AirPlayNotices {
             AirPlayLink::Waiting => pick("Đang chờ iPhone", "Waiting for the iPhone"),
             AirPlayLink::Lost => pick("Đã mất hình từ iPhone", "The iPhone stopped mirroring"),
         };
+        if self.reconnect.is_some() && trust == PhoneTrust::Known {
+            return Some(Notice {
+                title,
+                pin: None,
+                body: pick(
+                    "Mở khóa iPhone rồi bấm vào đây",
+                    "Unlock the iPhone, then click here",
+                )
+                .into(),
+            });
+        }
         let name = &self.receiver_name;
         Some(Notice {
-            title,
+            title: match trust {
+                PhoneTrust::Missed => pick("Có thể đã chọn nhầm máy", "Maybe the wrong device"),
+                _ => title,
+            },
             pin: None,
             body: match self.language {
                 ResolvedLanguage::Vi => {
@@ -117,12 +173,18 @@ mod tests {
     #[test]
     fn a_pin_wins_and_a_live_picture_stays_clear() {
         let (status, rx) = watch::channel(AirPlayStatus::default());
+        let (trust, trust_rx) = watch::channel(PhoneTrust::New);
         let notices = AirPlayNotices {
             status: rx,
             receiver_name: "My PC".into(),
             language: ResolvedLanguage::Vi,
+            reconnect: Some(Arc::default()),
+            trust: trust_rx,
         };
         assert!(notices.current().unwrap().body.ends_with("My PC"));
+        assert!(!notices.ask_for_picture());
+        trust.send_replace(PhoneTrust::Known);
+        assert!(notices.ask_for_picture());
         assert!(!notices.has_picture());
         status.send_modify(|s| s.pin = Some("0427".into()));
         assert_eq!(notices.current().unwrap().pin.as_deref(), Some("0427"));
@@ -132,6 +194,10 @@ mod tests {
         });
         assert_eq!(notices.current(), None);
         assert!(notices.has_picture());
+        trust.send_replace(PhoneTrust::Other);
+        assert!(notices.is_other_phone());
+        assert!(notices.current().is_some());
+        trust.send_replace(PhoneTrust::Known);
         status.send_modify(|s| s.screen_off = true);
         assert!(notices.current().is_some());
         assert!(!notices.has_picture());
@@ -140,21 +206,26 @@ mod tests {
     /// Every message must fit on the phone's screen in the smallest window.
     #[test]
     fn notices_fit_the_smallest_window() {
-        for (link, screen_off) in [
-            (AirPlayLink::Waiting, false),
-            (AirPlayLink::Lost, false),
-            (AirPlayLink::Live, true),
+        for (link, screen_off, trust) in [
+            (AirPlayLink::Waiting, false, PhoneTrust::New),
+            (AirPlayLink::Lost, false, PhoneTrust::Missed),
+            (AirPlayLink::Live, true, PhoneTrust::Known),
+            (AirPlayLink::Live, false, PhoneTrust::Other),
         ] {
             for pin in [None, Some("0427".to_string())] {
                 let (_status, rx) = watch::channel(AirPlayStatus {
                     link,
                     screen_off,
                     pin,
+                    ..Default::default()
                 });
+                let (_trust, trust) = watch::channel(trust);
                 let notices = AirPlayNotices {
+                    trust,
                     status: rx,
                     receiver_name: "Mirra".into(),
                     language: ResolvedLanguage::Vi,
+                    reconnect: None,
                 };
                 let screen = Rect::from_min_size(egui::pos2(8.0, 8.0), egui::vec2(158.0, 340.0));
                 let ctx = egui::Context::default();

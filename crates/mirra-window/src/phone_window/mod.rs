@@ -9,6 +9,7 @@ use crate::input_dispatch::{InputCommand, OrderedInputDispatcher};
 use crate::layout::{ChassisHit, PhoneFrameLayout, PhoneOrientation};
 use crate::scheduler::{FramePacer, FrameReadyNotifier};
 use crate::MirrorWindowOptions;
+use mirra_core::control_center::{self, Spot};
 use mirra_core::{
     AvSyncTracker, HardwareButton, HostAdaptiveController, InputBackend, MediaId, MirraConfig,
     MirraError, Point, Result, RollingPressureSignals, ScreenSize, SessionMode, TelemetryTracker,
@@ -38,6 +39,9 @@ pub(super) struct PressState {
     ctrl_held: bool,
     pub(super) live_touch_active: bool,
 }
+
+/// The iPhone's animation when Control Center, or a part of it, goes away.
+const CONTROL_CENTER: Duration = Duration::from_millis(900);
 
 /// Reusable Floating Transparent iPhone Pro Window (shared by standalone CLI mirror and
 /// multi-window Mirra Control Hub GUI).
@@ -73,6 +77,8 @@ pub(crate) struct PhoneWindow {
     pub(super) cursor_pos: (f64, f64),
     pub(super) modifiers: ModifiersState,
     left_press: Option<PressState>,
+    /// Where the upright phone was last clicked without a drag.
+    pub(crate) last_click: Option<Spot>,
     /// A press near an edge of the screen, until it is clear what it is.
     pub(super) edge_press: Option<EdgePress>,
     rt_handle: Handle,
@@ -214,6 +220,7 @@ impl PhoneWindow {
             cursor_pos: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             left_press: None,
+            last_click: None,
             edge_press: None,
             rt_handle: rt_handle.clone(),
             hover_close: 0.0,
@@ -245,6 +252,47 @@ impl PhoneWindow {
     pub(crate) fn press_hardware_button(&self, button: HardwareButton) {
         self.input_dispatcher
             .send(InputCommand::PressButton(button));
+    }
+
+    /// The user can show on the picture where something is in Control Center.
+    pub(crate) fn can_show_spots(&self) -> bool {
+        self.options
+            .airplay
+            .as_ref()
+            .is_some_and(|a| a.has_picture() && a.is_known_phone())
+            && self.input.is_connected() == Some(true)
+            && !self.last_frame_landscape
+    }
+
+    /// Opens Control Center, after closing it if it `is_open`.
+    pub(crate) fn open_control_center(&self, is_open: bool) {
+        let input = Arc::clone(&self.input);
+        self.rt_handle.spawn(async move {
+            let opened = async {
+                if is_open {
+                    input.press_button(HardwareButton::Home).await?;
+                    tokio::time::sleep(CONTROL_CENTER).await;
+                }
+                control_center::open(&*input).await
+            };
+            if let Err(e) = opened.await {
+                warn!("Control Center was not opened: {e}");
+            }
+        });
+    }
+
+    /// Closes the list of receivers and Control Center.
+    pub(crate) fn close_control_center(&self) {
+        let input = Arc::clone(&self.input);
+        self.rt_handle.spawn(async move {
+            for _ in 0..2 {
+                if let Err(e) = control_center::touch(&*input, control_center::OUTSIDE).await {
+                    warn!("Control Center was not closed: {e}");
+                    return;
+                }
+                tokio::time::sleep(CONTROL_CENTER).await;
+            }
+        });
     }
 
     pub(crate) fn set_vietnamese_input_mode(&self, mode: VietnameseInputMode) {

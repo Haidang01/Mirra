@@ -83,6 +83,11 @@ pub trait InputBackend: Send + Sync {
         None
     }
 
+    /// Which phone listens now, the same each time it comes. `None` if there is none.
+    fn phone_id(&self) -> Option<String> {
+        None
+    }
+
     /// Returns true if the phone itself turns typed keys into Vietnamese. Each key must then reach
     /// it at once, not after a Windows input method has finished the word.
     fn phone_composes_text(&self) -> bool {
@@ -131,6 +136,17 @@ pub trait InputBackend: Send + Sync {
     }
 
     async fn press_button(&self, button: HardwareButton) -> Result<()>;
+
+    /// Pauses what the iPhone plays; never starts it. Returns `Ok(false)` if this backend cannot.
+    async fn pause_media(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Opens what the iPhone's own search finds first: an app by its name, or a web address.
+    /// Returns `Ok(false)` if this backend cannot, or while the iPhone's screen is off.
+    async fn open_by_search(&self, _text: &str) -> Result<bool> {
+        Ok(false)
+    }
 
     async fn get_clipboard(&self) -> Result<String>;
 

@@ -33,7 +33,7 @@ mod backend {
     use super::peripheral::HidPeripheral;
     use super::reports::{self, Contact, AXIS_MAX, LEFT_SHIFT};
     use async_trait::async_trait;
-    use mirra_core::vietnamese::{char_to_hid_usage, vietnamese_char_for_mode};
+    use mirra_core::vietnamese::{char_to_hid_usage, search_keys, vietnamese_char_for_mode};
     use mirra_core::{
         HardwareButton, InputBackend, KeyAction, MirraError, Point, Result, ScreenSize,
         TelemetryTracker, VietnameseInputMode,
@@ -48,6 +48,13 @@ mod backend {
     const STEP: Duration = Duration::from_millis(12);
     const KEY_HOLD: Duration = Duration::from_millis(12);
     const BUTTON_HOLD: Duration = Duration::from_millis(60);
+    const SPACE: u8 = 0x2C;
+    const ENTER: u8 = 0x28;
+    const KEY_A: u8 = 0x04;
+    /// The iPhone's animations: to the Home Screen, opening the search, showing what it found.
+    const GOING_HOME: Duration = Duration::from_millis(700);
+    const OPENING_SEARCH: Duration = Duration::from_millis(700);
+    const SEARCHING: Duration = Duration::from_millis(900);
 
     pub struct BluetoothInputBackend {
         peripheral: HidPeripheral,
@@ -56,6 +63,8 @@ mod backend {
         vietnamese: RwLock<VietnameseInputMode>,
         keep_awake: KeepAwake,
         notifications: PhoneNotifications,
+        /// Two searches at once would mix their letters.
+        searching: tokio::sync::Mutex<()>,
     }
 
     impl BluetoothInputBackend {
@@ -70,6 +79,7 @@ mod backend {
                 vietnamese: RwLock::new(VietnameseInputMode::Vni),
                 keep_awake,
                 notifications,
+                searching: tokio::sync::Mutex::default(),
             })
         }
 
@@ -194,6 +204,10 @@ mod backend {
             Some(self.peripheral.is_connected())
         }
 
+        fn phone_id(&self) -> Option<String> {
+            self.peripheral.phone_id()
+        }
+
         fn supports_live_touch(&self) -> bool {
             true
         }
@@ -315,6 +329,43 @@ mod backend {
                 HardwareButton::Mute => self.consumer(0xE2).await,
                 HardwareButton::Lock => self.consumer(0x30).await,
             }
+        }
+
+        async fn pause_media(&self) -> Result<bool> {
+            // Not Play/Pause (0xCD), which would start the music of an iPhone that is silent.
+            const PAUSE: u16 = 0xB1;
+            if !self.peripheral.is_connected() {
+                return Ok(false);
+            }
+            self.consumer(PAUSE).await?;
+            Ok(true)
+        }
+
+        async fn open_by_search(&self, text: &str) -> Result<bool> {
+            // A locked iPhone could take the keys for its passcode.
+            if !self.peripheral.is_connected() || !self.keep_awake.is_mirroring() {
+                return Ok(false);
+            }
+            let keys = search_keys(text, self.vietnamese_input_mode());
+            if keys.is_empty() {
+                return Ok(false);
+            }
+            let _alone = self.searching.lock().await;
+            debug!("Bluetooth: opening something with the iPhone's search");
+            // From the Home Screen, so that a search that does not open cannot leave the keys in
+            // the text field of an app, where Enter may send them.
+            self.press_button(HardwareButton::Home).await?;
+            tokio::time::sleep(GOING_HOME).await;
+            self.key(LEFT_COMMAND, SPACE).await?;
+            tokio::time::sleep(OPENING_SEARCH).await;
+            // Replaces what was searched last time.
+            self.key(LEFT_COMMAND, KEY_A).await?;
+            for (usage, shift) in keys.chars().filter_map(char_to_hid_usage) {
+                self.key(if shift { LEFT_SHIFT } else { 0 }, usage).await?;
+            }
+            tokio::time::sleep(SEARCHING).await;
+            self.key(0, ENTER).await?;
+            Ok(true)
         }
 
         async fn get_clipboard(&self) -> Result<String> {

@@ -375,6 +375,68 @@ pub fn char_to_hid_usage(ch: char) -> Option<(u8, bool)> {
     }
 }
 
+/// Keys that make the iPhone's search find `text`, an app name or a web address.
+///
+/// The Telex keyboard would turn "Facebook" into "Facebôk". When only a few letters follow such a
+/// spot they are left out, because the search needs no complete name. Otherwise the letter is
+/// typed once more, which takes the change back.
+pub fn search_keys(text: &str, mode: VietnameseInputMode) -> String {
+    const ENOUGH: usize = 4;
+    const FEW: usize = 3;
+    let letters: Vec<char> = text.trim().to_lowercase().chars().collect();
+    let mut keys = String::new();
+    let mut word = String::new();
+    let mut is_plain_word = false;
+    for (i, &letter) in letters.iter().enumerate() {
+        if let Some(composed) = vietnamese_char_for_mode(letter, mode) {
+            keys.push_str(composed);
+            word.push(letter);
+            continue;
+        }
+        if char_to_hid_usage(letter).is_none() || letter.is_control() {
+            continue;
+        }
+        if !letter.is_alphanumeric() {
+            word.clear();
+            is_plain_word = false;
+        } else if !is_plain_word && changes_word(&word, letter, mode) {
+            let rest = &letters[i..];
+            if i >= ENOUGH && rest.len() <= FEW && rest.iter().all(|c| c.is_alphanumeric()) {
+                break;
+            }
+            keys.push(letter);
+            // The keyboard leaves the rest of the word alone after that.
+            is_plain_word = true;
+        }
+        keys.push(letter);
+        if letter.is_alphanumeric() {
+            word.push(letter);
+        }
+    }
+    keys
+}
+
+/// Whether the iPhone's keyboard takes `key` as a mark for the letters typed before it.
+fn changes_word(word: &str, key: char, mode: VietnameseInputMode) -> bool {
+    let has_vowel = word
+        .chars()
+        .any(|c| "aeiouy".contains(c) || !c.is_ascii() && c != 'đ');
+    match mode {
+        VietnameseInputMode::Telex => match key {
+            's' | 'f' | 'r' | 'x' | 'j' => has_vowel,
+            'a' | 'e' | 'o' | 'd' => word.ends_with(key),
+            'w' => word.is_empty() || word.ends_with(['a', 'o', 'u']),
+            _ => false,
+        },
+        VietnameseInputMode::Vni => match key {
+            '1'..='8' => has_vowel,
+            '9' => word.contains('d'),
+            _ => false,
+        },
+        VietnameseInputMode::Pasteboard => false,
+    }
+}
+
 /// Returns `true` if every character in `text` can be represented purely via US-ASCII HID
 /// keycodes or Vietnamese VNI/Telex transcoding (no emoji / CJK / exotic Unicode).
 pub fn is_hid_transcodable_text(text: &str) -> bool {
@@ -391,6 +453,35 @@ mod tests {
     const ALL_134_VIETNAMESE: &str =
         "áàảãạâấầẩẫậăắằẳẵặéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵđ\
 ÁÀẢÃẠÂẤẦẨẪẬĂẮẰẲẴẶÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴĐ";
+
+    #[test]
+    fn app_names_survive_the_telex_keyboard() {
+        let keys = |name| search_keys(name, VietnameseInputMode::Telex);
+        // Nothing to change.
+        assert_eq!(keys("Zalo"), "zalo");
+        assert_eq!(keys(" YouTube "), "youtube");
+        assert_eq!(keys("MB Bank"), "mb bank");
+        // Long enough without the last letters.
+        assert_eq!(keys("Facebook"), "facebo");
+        assert_eq!(keys("Shopee"), "shope");
+        assert_eq!(keys("Google Maps"), "gooogle map");
+        // Typed twice, then left alone.
+        assert_eq!(keys("Messenger"), "messsenger");
+        assert_eq!(keys("Instagram"), "insstagram");
+        assert_eq!(keys("WhatsApp"), "wwhatsapp");
+        // Vietnamese names are composed on purpose.
+        assert_eq!(keys("Tin nhắn"), "tin nhawsn");
+    }
+
+    #[test]
+    fn web_addresses_are_typed_as_they_are() {
+        let address = "http://192.168.1.5:47110/bcghkmnpqtv2";
+        for mode in [VietnameseInputMode::Telex, VietnameseInputMode::Vni] {
+            assert_eq!(search_keys(address, mode), address);
+        }
+        assert_eq!(search_keys("Mp3 🎵", VietnameseInputMode::Vni), "mp3 ");
+        assert_eq!(search_keys("Zing3", VietnameseInputMode::Vni), "zing");
+    }
 
     #[test]
     fn covers_all_134_vietnamese_characters_in_both_vni_and_telex() {

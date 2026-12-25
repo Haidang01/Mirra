@@ -5,7 +5,7 @@ use crate::hub::dialogs::{
 use crate::hub::model::{
     merge_devices_by_udid, DynamicToast, FileBridgeSubTab, FileBridgeUiState, HubBackendCallbacks,
     HubDeviceEntry, HubDoctorSummary, HubEvent, HubMirrorRequest, HubTab, MediaPreviewState,
-    MergedDevice, TouchLink, UiIntent, WirelessLink,
+    MergedDevice, SpotLesson, TouchLink, UiIntent, WirelessLink,
 };
 use crate::hub::surface::{HubGpuSurface, HUB_SIZE};
 use crate::hub::thumb_cache::{decode_square_thumb_rgba, read_cached_thumb, write_cached_thumb};
@@ -19,9 +19,9 @@ use crate::i18n::{
 use crate::ios_ui::{glass, is_transient_backend, IosPalette};
 use crate::{pointer, spawn_frame_wakeup, spawn_status_wakeup, wake_proxy, PhoneWindow};
 use mirra_core::config::UiThemeMode;
+use mirra_core::control_center::FIRST_RECEIVER;
 use mirra_core::{
-    default_file_bridge_export_dir, MediaItem, MirraConfig, MirraError, Result, SessionState,
-    TransferDirection,
+    MediaItem, MirraConfig, MirraError, Result, SessionState, TransferDirection, WifiShare,
 };
 use mirra_diagnostics::FixAction;
 use std::path::{Path, PathBuf};
@@ -97,6 +97,7 @@ pub fn run_control_hub_app(
         phone: None,
         tab: HubTab::Home,
         mini_mode: false,
+        lesson: SpotLesson::default(),
         was_complete: false,
         devices: Vec::new(),
         merged_devices: Vec::new(),
@@ -112,6 +113,7 @@ pub fn run_control_hub_app(
         audio_ctrl: None,
         audio_devices,
         files_state: FileBridgeUiState::new(),
+        share: Arc::default(),
         transfer_cancel: None,
         thumb_cancel: None,
         pending_drops: Vec::new(),
@@ -148,6 +150,7 @@ struct ControlHubApp {
     phone: Option<PhoneWindow>,
     tab: HubTab,
     mini_mode: bool,
+    lesson: SpotLesson,
     /// The current wireless session has had picture and touch once.
     was_complete: bool,
     devices: Vec<HubDeviceEntry>,
@@ -164,6 +167,7 @@ struct ControlHubApp {
     audio_ctrl: Option<mirra_core::LiveAudioController>,
     audio_devices: Vec<String>,
     files_state: FileBridgeUiState,
+    share: Arc<WifiShare>,
     transfer_cancel: Option<Arc<AtomicBool>>,
     thumb_cancel: Option<Arc<AtomicBool>>,
     pending_drops: Vec<PathBuf>,
@@ -211,6 +215,20 @@ impl ControlHubApp {
             },
             receiver_name: airplay.receiver_name.clone(),
         })
+    }
+
+    /// Follows the phone: a lesson needs its picture, and takes the click on it.
+    fn follow_lesson(&mut self) {
+        let phone = self.phone.as_mut().filter(|p| p.can_show_spots());
+        self.lesson = match (self.lesson, phone) {
+            (_, None) => SpotLesson::NoPhone,
+            (SpotLesson::NoPhone, Some(_)) => SpotLesson::Ready,
+            (SpotLesson::Click, Some(phone)) => phone
+                .last_click
+                .take()
+                .map_or(SpotLesson::Click, SpotLesson::Check),
+            (lesson, Some(_)) => lesson,
+        };
     }
 
     /// Gets out of the way the first time a session has both picture and touch.
@@ -280,6 +298,14 @@ impl ControlHubApp {
                 self.open_tab(HubTab::Settings);
                 self.show_hub();
             }
+            TrayAction::Share => {
+                if self.mini_mode {
+                    self.mini_mode = false;
+                    self.sync_window_size();
+                }
+                self.open_tab(HubTab::Share);
+                self.show_hub();
+            }
             TrayAction::ShowPhone => {
                 if let Some(phone) = &self.phone {
                     phone.bring_forward();
@@ -313,8 +339,73 @@ impl ControlHubApp {
                 self.trigger_file_overview();
             }
             HubTab::Devices => self.trigger_scan(),
+            HubTab::Share => {
+                self.open_share();
+            }
             _ => {}
         }
+    }
+
+    /// Opens the page for files over Wi-Fi, unless it is open already.
+    fn open_share(&mut self) -> bool {
+        if self.share.is_open() {
+            return true;
+        }
+        let share = Arc::clone(&self.share);
+        match self.callbacks.open_wifi_share(share, &self.config) {
+            Ok(()) => true,
+            Err(e) => {
+                self.show_toast(true, e.to_string());
+                false
+            }
+        }
+    }
+
+    /// Lets the iPhone fetch `paths`. `from_phone_window`: they were dropped on the iPhone, so the
+    /// page opens there if it can.
+    fn share_files(&mut self, paths: &[PathBuf], from_phone_window: bool) {
+        let lang = self.config.language.resolve();
+        if self.share.offer(paths) == 0 {
+            let note = lang.pick(
+                "Chưa gửi được thư mục, hãy nén lại rồi thả file nén",
+                "Folders cannot be sent; zip it first",
+            );
+            self.show_toast(true, note);
+            if from_phone_window {
+                self.show_hub();
+            }
+            return;
+        }
+        if !self.open_share() {
+            self.show_hub();
+            return;
+        }
+        if from_phone_window {
+            if self.share.view().is_page_open {
+                return;
+            }
+            if self.wireless_link().is_some_and(|l| l.is_complete()) {
+                self.open_share_on_phone();
+                return;
+            }
+        }
+        self.tab = HubTab::Share;
+        self.show_hub();
+    }
+
+    fn open_share_on_phone(&mut self) {
+        let (Some(phone), Some(address)) = (&self.phone, self.share.view().address) else {
+            return;
+        };
+        phone.bring_forward();
+        let input = Arc::clone(&phone.input);
+        self.rt_handle.spawn(async move {
+            match input.open_by_search(&address).await {
+                Ok(true) => info!("Opened the file page on the iPhone"),
+                Ok(false) => info!("The file page was not opened: the iPhone is not on the screen"),
+                Err(e) => warn!("The file page was not opened on the iPhone: {e}"),
+            }
+        });
     }
 
     fn trigger_scan(&mut self) {
@@ -484,12 +575,7 @@ impl ControlHubApp {
     }
 
     fn effective_export_dir(&self) -> PathBuf {
-        self.config
-            .file_bridge_export_dir
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(default_file_bridge_export_dir)
+        self.config.export_dir()
     }
 
     fn cancel_thumb_worker(&mut self) {
@@ -911,7 +997,16 @@ impl ControlHubApp {
         // If actively viewing `Thư mục Mirra`, drop directly into the currently open folder;
         // otherwise (on `Ảnh & Video`, other tabs, or the floating iPhone window), route directly
         // into the saved default folder (`Mirra`).
-        let use_active_dir = !self.last_drop_from_phone_window
+        let from_phone = self.last_drop_from_phone_window;
+        let is_cable_session = self
+            .phone
+            .as_ref()
+            .is_some_and(|phone| phone.options.airplay.is_none());
+        if !is_cable_session && (from_phone || self.tab != HubTab::Files) {
+            self.share_files(&paths, from_phone);
+            return;
+        }
+        let use_active_dir = !from_phone
             && self.tab == HubTab::Files
             && self.files_state.sub_tab == FileBridgeSubTab::Apps;
         self.trigger_upload_files(paths, use_active_dir);
@@ -1011,6 +1106,23 @@ impl ControlHubApp {
                     }
                 }
                 UiIntent::OpenTab(tab) => self.open_tab(tab),
+                UiIntent::OpenShare => {
+                    self.open_share();
+                }
+                UiIntent::CloseShare => self.share.close(),
+                UiIntent::WithdrawFile(id) => self.share.withdraw(id),
+                UiIntent::OpenShareOnPhone => self.open_share_on_phone(),
+                UiIntent::PickFilesToShare => {
+                    let proxy = self.proxy.clone();
+                    let lang = self.config.language.resolve();
+                    let title = lang.pick("Chọn file gửi sang iPhone", "Files for the iPhone");
+                    std::thread::spawn(move || {
+                        let files = pick_files_dialog(title);
+                        if !files.is_empty() {
+                            let _ = proxy.send_event(HubEvent::ShareFiles(files));
+                        }
+                    });
+                }
                 UiIntent::OpenBluetoothSettings => {
                     open_file_with_default_app(Path::new("ms-settings:bluetooth"));
                 }
@@ -1076,6 +1188,38 @@ impl ControlHubApp {
                             let loc = mirra_core::localize_error_str(&format!("I/O error: {e}"));
                             self.show_toast(true, loc.toast_text_for(lang));
                         }
+                    }
+                }
+                UiIntent::LearnSpot => {
+                    let is_open = matches!(self.lesson, SpotLesson::Click | SpotLesson::Check(_));
+                    if let Some(phone) = &mut self.phone {
+                        phone.last_click = None;
+                        phone.open_control_center(is_open);
+                        phone.bring_forward();
+                        self.lesson = SpotLesson::Click;
+                    }
+                }
+                UiIntent::ConfirmSpot => {
+                    if let (SpotLesson::Check(spot), Some(phone)) = (self.lesson, &self.phone) {
+                        phone.close_control_center();
+                        self.lesson = SpotLesson::Ready;
+                        self.config.screen_mirroring_spots = Some([spot, FIRST_RECEIVER]);
+                        self.save_quietly();
+                        let done = self
+                            .config
+                            .language
+                            .resolve()
+                            .pick("Đã nhớ vị trí nút", "Button position saved");
+                        self.show_toast(false, done);
+                    }
+                }
+                UiIntent::StopLearning => {
+                    if let (SpotLesson::Click | SpotLesson::Check(_), Some(phone)) =
+                        (self.lesson, &self.phone)
+                    {
+                        // The list may not be open, so a touch could reach the app below.
+                        phone.press_hardware_button(mirra_core::HardwareButton::Home);
+                        self.lesson = SpotLesson::Ready;
                     }
                 }
                 UiIntent::ResetConfig => {
@@ -1252,6 +1396,12 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                 }
             }
             HubEvent::Tray(action) => self.use_tray(event_loop, action),
+            HubEvent::ShareFiles(files) => {
+                self.share_files(&files, false);
+                if let Some(hub) = &self.hub {
+                    hub.window.request_redraw();
+                }
+            }
             HubEvent::HubRepaint => {
                 if let Some(tray) = &self.tray {
                     tray.set_state(self.tray_state());
@@ -1320,6 +1470,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     let minimized = !hub.is_showing();
                     let high_priority_ui = expired
                         || self.scanning
+                        || self.tab == HubTab::Share && self.share.is_open()
                         || self.busy_label.is_some()
                         || self.doctor_running
                         || self.files_state.loading
@@ -1726,6 +1877,16 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     self.config.default_phone_height = height;
                     self.save_quietly();
                 }
+                if self.lesson == SpotLesson::Click {
+                    self.follow_lesson();
+                    if let Some(hub) = self
+                        .hub
+                        .as_ref()
+                        .filter(|_| self.lesson != SpotLesson::Click)
+                    {
+                        hub.window.request_redraw();
+                    }
+                }
                 if close {
                     self.phone = None;
                     self.retry_wifi_notify = None;
@@ -1740,6 +1901,8 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
             }
         }
 
+        self.follow_lesson();
+        let lesson = self.lesson;
         let link = self.wireless_link();
         let Some(hub) = &mut self.hub else { return };
         if hub.window.id() != window_id {
@@ -1843,6 +2006,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                 let audio_devices = &self.audio_devices;
 
                 let files_state = &mut self.files_state;
+                let share = self.share.view();
                 hub.ensure_look(look(&config));
                 if let Some(phone) = &mut self.phone {
                     phone.set_glass_frame(config.ui_glass);
@@ -1868,6 +2032,8 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                         doctor,
                         doctor_running,
                         files_state,
+                        &share,
+                        lesson,
                         audio_devices,
                         &mut config,
                         &mut intents,

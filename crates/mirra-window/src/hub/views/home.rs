@@ -1,7 +1,7 @@
 //! The start screen: one Connect button, then only what is still missing on the iPhone.
 
 use super::devices::{draw_connect_error, draw_live_controls};
-use crate::hub::model::{HubMirrorRequest, TouchLink, UiIntent, WirelessLink};
+use crate::hub::model::{HubMirrorRequest, HubTab, TouchLink, UiIntent, WirelessLink};
 use crate::ios_ui::{
     glass_card_full, ios_button, ios_hairline, paint_icon, paint_iphone_hero_widget,
     IosButtonStyle, IosIcon, IosPalette,
@@ -68,7 +68,13 @@ pub(super) fn draw_home_tab(
                 intents.push(intent);
             }
         });
-        ui.add_space(if is_open { 12.0 } else { 18.0 });
+        ui.add_space(6.0);
+        let share = lang.pick("Gửi, nhận file", "Send and receive files");
+        let icon = Some(IosIcon::Upload);
+        if ios_button(ui, share, icon, IosButtonStyle::Subtle, None, 28.0, pal).clicked() {
+            intents.push(UiIntent::OpenTab(HubTab::Share));
+        }
+        ui.add_space(if is_open { 8.0 } else { 12.0 });
     });
 
     if let Some(error) = connect_error.filter(|_| !is_open) {

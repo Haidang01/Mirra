@@ -12,11 +12,9 @@ use egui::{
     RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use mirra_core::{
-    default_file_bridge_export_dir, format_bytes_human, FileBridgeTransport,
-    FileBridgeTransportMode, MediaFilter, MediaItem, MediaKind, MediaViewMode, MirraConfig,
-    ResolvedLanguage, TransferDirection,
+    format_bytes_human, FileBridgeTransport, FileBridgeTransportMode, MediaFilter, MediaItem,
+    MediaKind, MediaViewMode, MirraConfig, ResolvedLanguage, TransferDirection,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,12 +27,7 @@ pub(super) fn draw_ios_files_tab(
     intents: &mut Vec<UiIntent>,
 ) {
     let s = strings(lang);
-    let export_dir = config
-        .file_bridge_export_dir
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_file_bridge_export_dir);
+    let export_dir = config.export_dir();
     let transferring = state.transfer_progress.is_some();
 
     // 1. Compact Header Row
@@ -1713,7 +1706,12 @@ pub(super) fn format_active_drop_destination(
     format_iphone_files_path(&app_name, default_dir, lang)
 }
 
-fn paint_progress_bar(ui: &mut egui::Ui, fraction: f32, fill_col: Color32, pal: IosPalette) {
+pub(super) fn paint_progress_bar(
+    ui: &mut egui::Ui,
+    fraction: f32,
+    fill_col: Color32,
+    pal: IosPalette,
+) {
     let f = fraction.clamp(0.0, 1.0);
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), Sense::hover());

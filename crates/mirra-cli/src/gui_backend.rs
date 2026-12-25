@@ -1,9 +1,10 @@
+use crate::after_drop::AfterDrop;
 use crate::hotswap::{spawn_hotswap_supervisor, ActiveTransport, SwappableInputBackend};
 use crate::session_plan::ensure_host_preflight;
 use mirra_core::{
-    ConnectionType, FileBridgeOverview, InputBackend, LiveAudioController, MediaItem, MirraConfig,
-    MirraError, Point, RemoteFileEntry, Result, ScreenSize, SessionMode, TelemetryTracker,
-    TransferProgress, TransferSummary,
+    ConnectionType, FileBridgeOverview, InputBackend, KnownPhones, LiveAudioController, MediaItem,
+    MirraConfig, MirraError, Point, RemoteFileEntry, Result, ScreenSize, SessionMode,
+    TelemetryTracker, TransferProgress, TransferSummary, WifiShare,
 };
 use mirra_diagnostics::{apply_fix, run_diagnostics_with_registry, CapabilityRegistry, FixAction};
 use mirra_input::{AirPlayBeacon, BluetoothInputBackend, MockInputBackend};
@@ -281,6 +282,29 @@ impl HubBackendCallbacks for CliHubCallbacks {
 
     fn list_audio_devices(&self) -> Vec<String> {
         list_audio_output_devices()
+    }
+
+    fn open_wifi_share(&self, share: Arc<WifiShare>, config: &MirraConfig) -> Result<()> {
+        let language = config.language.resolve();
+        let folder = config.export_dir();
+        crate::wifi_share::start(
+            &self.rt_handle,
+            share,
+            language,
+            folder.clone(),
+            move |count, last| crate::toasts::files_received(count, last, &folder, language),
+        )
+        .map_err(|e| {
+            warn!("File page not opened: {e:#}");
+            MirraError::Other(
+                language
+                    .pick(
+                        "Chưa mở được trang gửi file. Hãy kiểm tra máy tính đã vào mạng Wi-Fi.",
+                        "The file page did not open. Check that this PC is on the Wi-Fi network.",
+                    )
+                    .into(),
+            )
+        })
     }
 
     fn ffmpeg_available(&self) -> bool {
@@ -640,10 +664,11 @@ impl CliHubCallbacks {
         let (input, can_control): (Arc<dyn InputBackend>, bool) =
             match BluetoothInputBackend::start(logical_size, telemetry.clone()) {
                 Ok(input) => {
+                    let input = Arc::new(input);
                     input.set_vietnamese_input_mode(config.vietnamese_input_mode);
                     keep_awake = Some(input.keep_awake());
-                    crate::toasts::show_notifications_of(&input);
-                    (Arc::new(input), true)
+                    crate::toasts::show_notifications_of(&input, &self.rt_handle);
+                    (input, true)
                 }
                 Err(e) => {
                     warn!("Bluetooth control unavailable, view only: {e}");
@@ -667,7 +692,7 @@ impl CliHubCallbacks {
 
         let audio_ctrl = LiveAudioController::from_config(config);
         let airplay_cfg = AirPlayConfig {
-            display_name: config.airplay_name.clone(),
+            display_name: config.announced_name(),
             rtsp_port: config.airplay_rtsp_port,
             mirror_port: config.airplay_mirror_port,
             target_fps: config.target_fps,
@@ -680,12 +705,33 @@ impl CliHubCallbacks {
         if let Some(keep_awake) = keep_awake {
             keep_awake.follow(receiver.status());
         }
+        let reconnect = Arc::new(tokio::sync::Notify::new());
+        let known = KnownPhones::shared();
         let airplay = AirPlayNotices {
+            trust: crate::phone_trust::follow(
+                &self.rt_handle,
+                receiver.status(),
+                input.clone(),
+                known.clone(),
+                shutdown_rx.clone(),
+            ),
+            reconnect: (config.screen_mirroring_spots.is_some() && input.is_connected().is_some())
+                .then(|| reconnect.clone()),
             status: receiver.status(),
             receiver_name: config.airplay_name.clone(),
             language,
         };
-        let beacon = AirPlayBeacon::start(config.airplay_rtsp_port, receiver.status())
+        self.rt_handle.spawn(
+            AfterDrop {
+                status: receiver.status(),
+                lookups: receiver.lookups(),
+                known,
+                input: input.clone(),
+                wish: reconnect.clone(),
+            }
+            .run(shutdown_rx.clone()),
+        );
+        let beacon = AirPlayBeacon::start(config.airplay_rtsp_port)
             .inspect_err(|e| warn!("AirPlay beacon unavailable: {e}"))
             .ok();
         self.rt_handle.spawn(async move {

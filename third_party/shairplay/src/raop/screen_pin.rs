@@ -222,6 +222,7 @@ fn verify(conn: &mut RaopConnection, request: &HttpRequest) -> Result<Body, Refu
             tracing::info!("Pair-verify from a device that has not entered the PIN");
             return Err(REFUSED);
         }
+        conn.phone_key = Some(*key);
         conn.pairing = conn.shared.pairing.create_session();
         conn.pairing.handshake(ecdh, key).map_err(failed)?;
         let mut answer = conn.pairing.get_public_key().map_err(failed)?.to_vec();

@@ -4,12 +4,14 @@ pub mod audio_control;
 pub mod av_sync;
 pub mod capability;
 pub mod config;
+pub mod control_center;
 pub mod device;
 pub mod error;
 pub mod error_vi;
 pub mod file_bridge;
 pub mod i18n;
 pub mod input;
+pub mod known_phones;
 pub mod network_stats;
 pub mod platform_paths;
 pub mod pool;
@@ -17,6 +19,7 @@ pub mod session_epoch;
 pub mod telemetry;
 pub mod video;
 pub mod vietnamese;
+pub mod wifi_share;
 
 pub use adaptive::{
     classify_instant_pressure, classify_instant_workload, resolve_effective_profile,
@@ -48,6 +51,7 @@ pub use file_bridge::{
 };
 pub use i18n::{detect_system_language, parse_locale_tag, AppLanguage, ResolvedLanguage};
 pub use input::{HardwareButton, InputBackend, KeyAction, Point, ScreenSize};
+pub use known_phones::{KnownPhones, PhoneTrust};
 pub use network_stats::{
     classify_network_health, NetworkHealthClass, RtcpReportMetrics, RtpNetworkStats,
 };
@@ -61,6 +65,7 @@ pub use video::{
     HevcAuFlags, MediaId, PixelFormat, RenderOutcome, TimestampProvenance, VideoFrame, VideoSource,
 };
 pub use vietnamese::{
-    char_to_hid_usage, is_hid_transcodable_text, vietnamese_char_for_mode,
+    char_to_hid_usage, is_hid_transcodable_text, search_keys, vietnamese_char_for_mode,
     vietnamese_char_to_telex, vietnamese_char_to_vni,
 };
+pub use wifi_share::{lan_address, OfferedFile, ShareView, WifiShare};

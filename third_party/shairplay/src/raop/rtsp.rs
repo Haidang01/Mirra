@@ -235,6 +235,9 @@ pub(crate) fn dispatch(conn: &mut RaopConnection, request: &HttpRequest) -> Http
     let is_http_info = url.starts_with("/info?");
     let route = if is_http_info { "/info" } else { url };
 
+    if is_http_info {
+        conn.shared.handler.on_lookup();
+    }
     let mut response = if is_http_info {
         HttpResponse::new("HTTP/1.1", 200, "OK")
     } else {
@@ -390,12 +393,56 @@ fn handle_flush_inline(conn: &mut RaopConnection, request: &HttpRequest) {
     }
 }
 
-/// TEARDOWN: stop RTP, stop buffered audio, close connection.
+/// Types of the streams a TEARDOWN names; empty when it ends the whole session.
+#[cfg(feature = "ap2")]
+fn streams_to_tear_down(request: &HttpRequest) -> Vec<u64> {
+    request
+        .data()
+        .and_then(|data| plist::from_bytes::<plist::Value>(data).ok())
+        .and_then(|body| {
+            let streams = body.as_dictionary()?.get("streams")?.as_array()?;
+            let types = streams
+                .iter()
+                .filter_map(|s| s.as_dictionary()?.get("type")?.as_unsigned_integer());
+            Some(types.collect())
+        })
+        .unwrap_or_default()
+}
+
+/// TEARDOWN: stop the named streams, or without names stop everything and close the connection.
+///
+/// A mirroring phone names only its audio stream when the sound stops or moves to other
+/// headphones. The picture goes on over the same connection, which must stay open.
 fn handle_teardown(
     conn: &mut RaopConnection,
-    _request: &HttpRequest,
+    #[allow(unused_variables)] request: &HttpRequest,
     response: &mut HttpResponse,
 ) -> Option<Vec<u8>> {
+    #[cfg(feature = "ap2")]
+    {
+        let streams = streams_to_tear_down(request);
+        tracing::info!(?streams, "TEARDOWN");
+        if !streams.is_empty() {
+            for stream in streams {
+                match stream {
+                    96 => {
+                        if let Some(mut rtp) = conn.raop_rtp.take() {
+                            rtp.stop();
+                        }
+                    }
+                    103 => {
+                        if let Some(cmd) = conn.playout_cmd.take() {
+                            let _ = cmd.send(crate::raop::buffered_audio::PlayoutCommand::Stop);
+                        }
+                    }
+                    #[cfg(feature = "video")]
+                    110 => conn.video_task = None,
+                    _ => {}
+                }
+            }
+            return None;
+        }
+    }
     response.add_header("Connection", "close");
     response.set_disconnect(true);
     if let Some(mut rtp) = conn.raop_rtp.take() {

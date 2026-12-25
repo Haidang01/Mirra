@@ -1,4 +1,4 @@
-use crate::hub::model::{HubTab, UiIntent};
+use crate::hub::model::{HubTab, SpotLesson, UiIntent};
 use crate::i18n::strings;
 use crate::ios_ui::{
     glass_card_full, ios_button, ios_hairline, ios_segmented_control, ios_switch, IosButtonStyle,
@@ -7,14 +7,123 @@ use crate::ios_ui::{
 use crate::phone_window::{MAX_LONG_EDGE, MIN_LONG_EDGE};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Layout, RichText};
 use mirra_core::config::{RightClickAction, UiThemeMode, VietnameseInputMode};
-use mirra_core::{AppLanguage, MirraConfig, ResolvedLanguage, StreamingProfile};
+use mirra_core::{AppLanguage, KnownPhones, MirraConfig, ResolvedLanguage, StreamingProfile};
 use std::sync::Arc;
 use tracing::info;
+
+/// The switch for starting the mirroring from this PC, and the lesson that it needs once.
+fn draw_automatic_picture(
+    ui: &mut egui::Ui,
+    pal: IosPalette,
+    lang: ResolvedLanguage,
+    lesson: SpotLesson,
+    config: &mut MirraConfig,
+    intents: &mut Vec<UiIntent>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(lang.pick("Tự kết nối hình", "Get the picture automatically"))
+                .size(13.5)
+                .color(pal.text_primary),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ios_switch(ui, &mut config.reconnect_automatically, pal).changed() {
+                intents.push(UiIntent::SaveConfig);
+                if !config.reconnect_automatically {
+                    intents.push(UiIntent::StopLearning);
+                }
+            }
+        });
+    });
+    ui.add_space(2.0);
+    let note = |ui: &mut egui::Ui, text: &str, color| {
+        ui.label(RichText::new(text).size(11.4).color(color));
+    };
+    note(
+        ui,
+        lang.pick(
+            "Khi mở Mirra hoặc mất hình, Mirra tự bấm trên iPhone đang mở khóa.",
+            "When it opens or loses the picture, Mirra taps the unlocked iPhone for you.",
+        ),
+        pal.text_tertiary,
+    );
+    if !config.reconnect_automatically {
+        return;
+    }
+    let is_learned = config.screen_mirroring_spots.is_some();
+    let start = if is_learned {
+        lang.pick("Học lại vị trí", "Learn again")
+    } else {
+        lang.pick("Bắt đầu", "Start")
+    };
+    let cancel = (lang.pick("Hủy", "Cancel"), UiIntent::StopLearning);
+    let (text, buttons) = match lesson {
+        SpotLesson::NoPhone if is_learned => return,
+        SpotLesson::NoPhone => (
+            lang.pick(
+                "Cần chỉ cho Mirra một lần. Trước hết hãy kết nối iPhone bằng tay, rồi quay lại đây.",
+                "Mirra has to be shown once. First connect the iPhone by hand, then come back here.",
+            ),
+            vec![],
+        ),
+        SpotLesson::Ready if is_learned => (
+            lang.pick(
+                "Đã nhớ vị trí nút. Nếu bạn sắp xếp lại Trung tâm điều khiển thì cho học lại.",
+                "Mirra knows the button. Teach it again if you rearrange Control Center.",
+            ),
+            vec![(start, UiIntent::LearnSpot)],
+        ),
+        SpotLesson::Ready => (
+            lang.pick(
+                "Cần chỉ cho Mirra một lần nút Phản chiếu màn hình nằm ở đâu. Bấm Bắt đầu, Mirra sẽ mở Trung tâm điều khiển.",
+                "Show Mirra once where Screen Mirroring is. Press Start, and Mirra opens Control Center.",
+            ),
+            vec![(start, UiIntent::LearnSpot)],
+        ),
+        SpotLesson::Click => (
+            lang.pick(
+                "Trong cửa sổ iPhone, bấm nút Phản chiếu màn hình: hình hai khung chữ nhật chồng lên nhau.",
+                "In the iPhone window, click Screen Mirroring: two rectangles, one over the other.",
+            ),
+            vec![cancel],
+        ),
+        SpotLesson::Check(_) => (
+            lang.pick(
+                "iPhone có hiện danh sách thiết bị để chiếu không?",
+                "Does the iPhone show its list of devices to mirror to?",
+            ),
+            vec![
+                (lang.pick("Có", "Yes"), UiIntent::ConfirmSpot),
+                (lang.pick("Không, thử lại", "No, try again"), UiIntent::LearnSpot),
+                cancel,
+            ],
+        ),
+    };
+    ui.add_space(8.0);
+    note(ui, text, pal.text_primary);
+    if !buttons.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (i, (label, intent)) in buttons.into_iter().enumerate() {
+                let is_cancel = matches!(intent, UiIntent::StopLearning);
+                let style = if i == 0 && !is_learned && !is_cancel {
+                    IosButtonStyle::Primary
+                } else {
+                    IosButtonStyle::Subtle
+                };
+                if ios_button(ui, label, None, style, None, 28.0, pal).clicked() {
+                    intents.push(intent);
+                }
+            }
+        });
+    }
+}
 
 pub(super) fn draw_ios_settings_tab(
     ui: &mut egui::Ui,
     pal: IosPalette,
     lang: ResolvedLanguage,
+    lesson: SpotLesson,
     audio_devices: &[String],
     config: &mut MirraConfig,
     intents: &mut Vec<UiIntent>,
@@ -33,6 +142,40 @@ pub(super) fn draw_ios_settings_tab(
                 }
             });
         });
+        ios_hairline(ui, pal, 0.0);
+        draw_automatic_picture(ui, pal, lang, lesson, config, intents);
+        let known = KnownPhones::shared();
+        if !known.is_empty() {
+            ios_hairline(ui, pal, 0.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(lang.pick("iPhone đã kết nối", "Known iPhone"))
+                            .size(13.5)
+                            .color(pal.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(lang.pick(
+                            "Mirra chỉ điều khiển máy này",
+                            "Mirra controls only this phone",
+                        ))
+                        .size(11.4)
+                        .color(pal.text_tertiary),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = lang.pick("Quên iPhone", "Forget iPhone");
+                    if ios_button(ui, label, None, IosButtonStyle::Subtle, None, 28.0, pal)
+                        .clicked()
+                    {
+                        known.forget_all();
+                        // Another iPhone may have it elsewhere.
+                        config.screen_mirroring_spots = None;
+                        intents.push(UiIntent::SaveConfig);
+                    }
+                });
+            });
+        }
     });
     ui.add_space(14.0);
 
@@ -141,6 +284,33 @@ pub(super) fn draw_ios_settings_tab(
             RichText::new(s.setting_auto_mute_desc)
                 .size(11.4)
                 .color(pal.text_tertiary),
+        );
+
+        ios_hairline(ui, pal, 0.0);
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(lang.pick(
+                    "Dừng nhạc khi mất kết nối",
+                    "Pause music when the connection is lost",
+                ))
+                .size(13.5)
+                .color(pal.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ios_switch(ui, &mut config.pause_music_on_drop, pal).changed() {
+                    intents.push(UiIntent::SaveConfig);
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(lang.pick(
+                "Để nhạc không phát ra loa iPhone khi hình bị ngắt.",
+                "Keeps music from playing out loud on the iPhone when the picture stops.",
+            ))
+            .size(11.4)
+            .color(pal.text_tertiary),
         );
 
         ios_hairline(ui, pal, 0.0);

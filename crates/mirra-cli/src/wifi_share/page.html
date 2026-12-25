@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mirra</title>
+<style>
+:root { color-scheme: light dark; --back: #f2f2f7; --card: #fff; --text: #111; --soft: #6b6b73; --line: #e3e3e8; --blue: #0a6cff; --red: #d70015; --green: #1f8a3b; }
+@media (prefers-color-scheme: dark) { :root { --back: #000; --card: #1c1c1e; --text: #f5f5f7; --soft: #a1a1a8; --line: #38383a; --blue: #3b8cff; --red: #ff6961; --green: #46c765; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--text); font: 17px/1.4 -apple-system, system-ui, sans-serif; padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom)); }
+main { max-width: 560px; margin: 0 auto; }
+h1 { font-size: 28px; margin: 4px 0 18px; }
+h2 { font-size: 17px; margin: 0 0 4px; }
+section { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+p { margin: 0 0 12px; color: var(--soft); font-size: 15px; }
+.button { display: block; width: 100%; padding: 14px; border: 0; border-radius: 12px; background: var(--blue); color: #fff; font: inherit; font-weight: 600; text-align: center; }
+input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+input:focus-visible + .button { outline: 3px solid var(--text); outline-offset: 2px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 12px 0; border-top: 1px solid var(--line); }
+li:first-child { border-top: 0; }
+.name { overflow-wrap: anywhere; }
+.about { color: var(--soft); font-size: 14px; }
+.row { display: flex; gap: 12px; align-items: center; }
+.row > div { flex: 1; min-width: 0; }
+.get { flex: none; padding: 9px 16px; border-radius: 10px; background: var(--back); color: var(--blue); font-weight: 600; text-decoration: none; }
+img { display: block; width: 100%; max-height: 420px; object-fit: contain; margin-top: 10px; border-radius: 10px; background: var(--back); }
+progress { width: 100%; height: 6px; accent-color: var(--blue); }
+.done { color: var(--green); }
+.failed { color: var(--red); }
+[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+<h1>Mirra</h1>
+<p id="lost" class="failed" role="status" hidden></p>
+<section>
+  <h2 data-text="toPc"></h2>
+  <p data-text="toPcNote"></p>
+  <input type="file" id="pick" multiple>
+  <label class="button" for="pick" data-text="choose"></label>
+  <ul id="sending" aria-live="polite"></ul>
+</section>
+<section>
+  <h2 data-text="fromPc"></h2>
+  <p id="note"></p>
+  <ul id="files"></ul>
+</section>
+</main>
+<script>
+const TEXTS = {
+  vi: {
+    toPc: 'Gửi sang máy tính', toPcNote: 'Chọn ảnh, video hoặc file. Giữ trang này mở đến khi gửi xong.',
+    choose: 'Chọn ảnh hoặc file', fromPc: 'Nhận từ máy tính',
+    none: 'Chưa có file nào. Kéo file vào cửa sổ Mirra trên máy tính, file sẽ hiện ở đây.',
+    some: 'Ảnh: chạm giữ vào ảnh rồi chọn Lưu vào Ảnh. File khác: bấm Tải về, file nằm trong app Tệp.',
+    get: 'Tải về', waiting: 'Đang chờ', done: 'Đã gửi', failed: 'Chưa gửi được', again: 'Gửi lại',
+    lost: 'Mất kết nối với Mirra. Hãy mở lại phần Gửi, nhận file trên máy tính, rồi mở địa chỉ mới.',
+  },
+  en: {
+    toPc: 'Send to the PC', toPcNote: 'Choose photos, videos, or files. Keep this page open until they are sent.',
+    choose: 'Choose photos or files', fromPc: 'From the PC',
+    none: 'Nothing here yet. Drag files onto the Mirra window on the PC and they appear here.',
+    some: 'Pictures: touch and hold, then Save to Photos. Other files: tap Download; they go to the Files app.',
+    get: 'Download', waiting: 'Waiting', done: 'Sent', failed: 'Not sent', again: 'Send again',
+    lost: 'Mirra does not answer. Open Send and receive files on the PC again, then open the new address.',
+  },
+};
+const text = TEXTS[document.documentElement.lang] || TEXTS.en;
+const base = '/' + location.pathname.split('/')[1];
+const find = (id) => document.getElementById(id);
+const make = (tag, name, content) => {
+  const element = document.createElement(tag);
+  if (name) element.className = name;
+  if (content) element.textContent = content;
+  return element;
+};
+for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
+find('lost').textContent = text.lost;
+
+function size(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < 3) { bytes /= 1024; unit++; }
+  return (unit > 1 ? bytes.toFixed(1) : Math.round(bytes)) + ' ' + units[unit];
+}
+
+let shown = '';
+let misses = 0;
+let isAsking = false;
+async function refresh() {
+  if (document.hidden || isAsking) return;
+  isAsking = true;
+  try {
+    const answer = await fetch(base + '/list', { cache: 'no-store' });
+    if (!answer.ok) throw new Error();
+    const files = await answer.json();
+    misses = 0;
+    const now = JSON.stringify(files);
+    if (now !== shown) { shown = now; show(files); }
+  } catch { misses++; }
+  isAsking = false;
+  find('lost').hidden = misses < 3;
+}
+
+function show(files) {
+  find('note').textContent = files.length ? text.some : text.none;
+  find('files').replaceChildren(...files.reverse().map((file) => {
+    const item = make('li');
+    const row = make('div', 'row');
+    const about = make('div');
+    about.append(make('div', 'name', file.name), make('div', 'about', size(file.bytes)));
+    const get = make('a', 'get', text.get);
+    get.href = base + '/file/' + file.id;
+    get.setAttribute('aria-label', text.get + ' ' + file.name);
+    row.append(about, get);
+    item.append(row);
+    if (file.picture) {
+      const picture = make('img');
+      picture.src = base + '/picture/' + file.id;
+      picture.alt = file.name;
+      picture.loading = 'lazy';
+      picture.onerror = () => picture.remove();
+      item.append(picture);
+    }
+    return item;
+  }));
+}
+
+const queue = [];
+let isSending = false;
+find('pick').onchange = (event) => {
+  for (const file of event.target.files) {
+    const item = make('li');
+    const about = make('div', 'about', text.waiting);
+    const bar = make('progress');
+    bar.max = 1;
+    bar.value = 0;
+    bar.setAttribute('aria-label', file.name);
+    item.append(make('div', 'name', file.name), bar, about);
+    find('sending').prepend(item);
+    queue.push({ file, about, bar });
+  }
+  event.target.value = '';
+  sendNext();
+};
+
+function sendNext() {
+  if (isSending || !queue.length) return;
+  isSending = true;
+  const job = queue.shift();
+  const { file, about, bar } = job;
+  const request = new XMLHttpRequest();
+  const end = (isDone) => {
+    isSending = false;
+    bar.hidden = true;
+    about.className = 'about ' + (isDone ? 'done' : 'failed');
+    about.textContent = isDone ? text.done + ' · ' + size(file.size) : text.failed;
+    if (!isDone) {
+      const again = make('button', 'get', text.again);
+      again.style.cssText = 'border:0;font:inherit;margin-left:10px';
+      again.onclick = () => {
+        bar.hidden = false;
+        bar.value = 0;
+        about.className = 'about';
+        about.textContent = text.waiting;
+        queue.push(job);
+        sendNext();
+      };
+      about.append(again);
+    }
+    sendNext();
+  };
+  request.upload.onprogress = (event) => {
+    bar.value = event.total ? event.loaded / event.total : 0;
+    about.textContent = size(event.loaded) + ' / ' + size(event.total);
+  };
+  request.onload = () => end(request.status === 200);
+  request.onerror = () => end(false);
+  request.open('POST', base + '/send?name=' + encodeURIComponent(file.name));
+  request.setRequestHeader('Content-Type', 'application/octet-stream');
+  request.send(file);
+}
+
+document.addEventListener('visibilitychange', refresh);
+setInterval(refresh, 2000);
+refresh();
+</script>
+</body>
+</html>

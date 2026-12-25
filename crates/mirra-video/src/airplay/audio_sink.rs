@@ -14,11 +14,18 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-pub(super) struct SilentAudioHandler;
+#[derive(Default)]
+pub(super) struct SilentAudioHandler {
+    pub(super) lookups: watch::Sender<Option<Instant>>,
+}
 
 impl AudioHandler for SilentAudioHandler {
     fn audio_init(&self, _format: AudioFormat) -> Box<dyn AudioSession> {
         Box::new(SilentAudioSession)
+    }
+
+    fn on_lookup(&self) {
+        self.lookups.send_replace(Some(Instant::now()));
     }
 }
 
@@ -64,6 +71,7 @@ pub(super) struct MirraAirPlayAudioHandler {
     pub(super) telemetry: Option<TelemetryTracker>,
     pub(super) audio_ctrl: LiveAudioController,
     pub(super) airplay_gain_bits: Arc<AtomicU32>,
+    pub(super) lookups: watch::Sender<Option<Instant>>,
 }
 
 impl AudioHandler for MirraAirPlayAudioHandler {
@@ -119,6 +127,10 @@ impl AudioHandler for MirraAirPlayAudioHandler {
         self.airplay_gain_bits
             .store(gain.to_bits(), Ordering::Relaxed);
         debug!("AirPlay sender volume updated: {volume_db:.1} dB (gain={gain:.3})");
+    }
+
+    fn on_lookup(&self) {
+        self.lookups.send_replace(Some(Instant::now()));
     }
 
     fn on_client_connected(&self, addr: &str) {

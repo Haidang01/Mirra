@@ -32,12 +32,14 @@ egui-wgpu = "0.31"
 egui-winit = { version = "0.31", default-features = false, features = ["clipboard", "links"] }
 lucide-icons = "1.89"
 futures-util = "0.3"
+httparse = "1.10"
 idevice = { version = "0.1", default-features = false, features = ["usbmuxd", "pair", "installation_proxy", "amfi", "mobile_image_mounter", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "xctest", "wda", "tss", "cryptexd", "core_device", "display_stream", "remote_pairing", "afc", "house_arrest", "ring"] }
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 mdns-sd = "0.13"
 plist = "1.7"
 pollster = "0.4"
+qrcode = { version = "0.14", default-features = false }
 ratatui = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "http2", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }

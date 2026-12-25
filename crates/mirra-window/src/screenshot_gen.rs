@@ -1,14 +1,14 @@
 use crate::gpu::SHADER_WGSL;
 use crate::hub::{
     configure_vietnamese_fonts, draw_ios_control_hub, FileBridgeSubTab, FileBridgeUiState,
-    HubDoctorSummary, HubTab, MergedDevice, TouchLink, UiIntent, WirelessLink,
+    HubDoctorSummary, HubTab, MergedDevice, SpotLesson, TouchLink, UiIntent, WirelessLink,
 };
 use crate::ios_ui::{apply_ios_visuals, IosPalette};
 use crate::layout::PhoneFrameLayout;
 use bytemuck::{Pod, Zeroable};
 use chrono::Utc;
 use mirra_core::config::UiThemeMode;
-use mirra_core::MirraConfig;
+use mirra_core::{MirraConfig, ShareView, WifiShare};
 use mirra_diagnostics::{CheckLayer, CheckStatus, DiagnosticCheck, DiagnosticReport, FixAction};
 use std::path::Path;
 use wgpu::util::DeviceExt;
@@ -119,6 +119,33 @@ fn readback_rgba_texture(
     out
 }
 
+fn sample_share(name: &str) -> ShareView {
+    if !name.contains("share-on") {
+        return ShareView::default();
+    }
+    let share = WifiShare::default();
+    let _open = share.open("http://192.168.1.5:47110/bcghkmnpqtv234".into());
+    let mut view = share.view();
+    if name.contains("busy") {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        share.offer(&[
+            folder.join("Cargo.toml"),
+            folder.join("src/screenshot_gen.rs"),
+        ]);
+        share.fetched(share.view().offered[0].id);
+        for i in 1..=8 {
+            share.received(Path::new(&format!("IMG_{i}.HEIC")), 2_400_000 * i);
+        }
+        let name = "Video đám cưới dài ơi là dài để xem tên có bị cắt gọn lại không nhé.MOV";
+        let coming = share.transfer(name, false, 900_000_000);
+        coming.add(320_000_000);
+        share.page_seen();
+        view = share.view();
+    }
+    view
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_hub_shot(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -163,6 +190,15 @@ fn render_hub_shot(
 
     let mut renderer = egui_wgpu::Renderer::new(device, format, None, 1, false);
 
+    let share = sample_share(&out_path.to_string_lossy());
+    let lesson = match out_path.to_string_lossy() {
+        p if p.contains("learn-start") => SpotLesson::Ready,
+        p if p.contains("learn-click") => SpotLesson::Click,
+        p if p.contains("learn-check") => SpotLesson::Check((0.4, 0.4)),
+        _ => SpotLesson::NoPhone,
+    };
+    cfg.reconnect_automatically = out_path.to_string_lossy().contains("learn");
+
     // Run 3 layout passes so egui settles widths & uploads its font atlas on pass #1
     let mut full_output = egui::FullOutput::default();
     for _ in 0..3 {
@@ -199,6 +235,8 @@ fn render_hub_shot(
                 doctor,
                 false,
                 &mut files_state,
+                &share,
+                lesson,
                 &["Speakers (Realtek(R) Audio)".to_string()],
                 &mut cfg,
                 &mut intents,
@@ -1131,8 +1169,19 @@ fn capture_home_screens() {
             Some(link(Live, TouchLink::Unavailable, None)),
         ),
         ("7-settings", HubTab::Settings, None),
+        ("7-learn-connect", HubTab::Settings, None),
+        ("7-learn-start", HubTab::Settings, None),
+        ("7-learn-click", HubTab::Settings, None),
+        ("7-learn-check", HubTab::Settings, None),
         ("8-cable", HubTab::Devices, None),
         ("9-files", HubTab::Files, None),
+        ("10-share-off", HubTab::Share, None),
+        ("11-share-on", HubTab::Share, None),
+        (
+            "12-share-on-busy",
+            HubTab::Share,
+            Some(link(Live, TouchLink::Ready, None)),
+        ),
     ];
     for theme in [UiThemeMode::Dark, UiThemeMode::Light] {
         for (name, tab, link) in &shots {
@@ -1142,6 +1191,8 @@ fn capture_home_screens() {
                 480.0,
                 if *tab == HubTab::Settings {
                     1500.0
+                } else if name.ends_with("busy") {
+                    1000.0
                 } else {
                     680.0
                 },

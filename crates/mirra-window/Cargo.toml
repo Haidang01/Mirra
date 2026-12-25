@@ -18,6 +18,7 @@ ab_glyph.workspace = true
 image.workspace = true
 lucide-icons.workspace = true
 pollster.workspace = true
+qrcode.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 wgpu.workspace = true

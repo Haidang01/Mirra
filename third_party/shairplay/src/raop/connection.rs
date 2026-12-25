@@ -171,6 +171,8 @@ fn new_raop_connection(
         #[cfg(feature = "video")]
         pin_verified: false,
         #[cfg(feature = "video")]
+        phone_key: None,
+        #[cfg(feature = "video")]
         video_task: None,
         #[cfg(feature = "hls")]
         hls_state: crate::raop::hls::HlsState::new(),
@@ -308,3 +310,80 @@ impl ConnectionHandler for RaopConnectionHandler {
 }
 
 // On drop, RTP session is cleaned up automatically (RaopRtp dropped → shutdown sent)
+
+#[cfg(all(test, feature = "video"))]
+mod tests {
+    use super::*;
+    use crate::raop::screen_pin::TaskGuard;
+    use crate::raop::{AudioFormat, AudioHandler, AudioSession, RaopServer};
+
+    #[derive(Default)]
+    struct NoAudio {
+        lookups: std::sync::atomic::AtomicUsize,
+    }
+    impl AudioHandler for NoAudio {
+        fn audio_init(&self, _format: AudioFormat) -> Box<dyn AudioSession> {
+            unreachable!("no audio in these tests")
+        }
+        fn on_lookup(&self) {
+            self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn tells_when_a_phone_looks_the_receiver_up() {
+        let audio = Arc::new(NoAudio::default());
+        let server = RaopServer::builder()
+            .hwaddr([2, 0, 0, 0, 0, 1])
+            .build(audio.clone())
+            .unwrap();
+        let address = "127.0.0.1:5000".parse().unwrap();
+        let mut conn = new_raop_connection(server.shared(), address, address);
+        for line in ["GET /info?txtAirPlay&txtRAOP HTTP/1.1", "GET /info RTSP/1.0"] {
+            let mut request = HttpRequest::new();
+            let text = format!("{line}\r\nCSeq: 1\r\n\r\n");
+            request.add_data(text.as_bytes()).unwrap();
+            assert_eq!(rtsp::dispatch(&mut conn, &request).status_code(), 200);
+        }
+        assert_eq!(audio.lookups.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// Sends a TEARDOWN naming `streams`; returns whether the picture and the connection go on.
+    fn after_teardown(streams: &[u64]) -> (bool, bool) {
+        let server = RaopServer::builder()
+            .hwaddr([2, 0, 0, 0, 0, 1])
+            .build(Arc::new(NoAudio::default()))
+            .unwrap();
+        let address = "127.0.0.1:5000".parse().unwrap();
+        let mut conn = new_raop_connection(server.shared(), address, address);
+        conn.video_task = Some(TaskGuard(tokio::spawn(std::future::pending())));
+
+        let mut dict = plist::Dictionary::new();
+        if !streams.is_empty() {
+            let named = streams.iter().map(|t| {
+                let entry = [("type".to_string(), plist::Value::Integer((*t).into()))];
+                plist::Value::Dictionary(entry.into_iter().collect())
+            });
+            dict.insert("streams".into(), plist::Value::Array(named.collect()));
+        }
+        let mut body = Vec::new();
+        plist::to_writer_binary(&mut body, &dict).unwrap();
+        let head = format!(
+            "TEARDOWN rtsp://127.0.0.1/1 RTSP/1.0\r\nCSeq: 1\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut request = HttpRequest::new();
+        request.add_data(&[head.as_bytes(), &body].concat()).unwrap();
+        let response = rtsp::dispatch(&mut conn, &request);
+        assert_eq!(response.status_code(), 200);
+        (conn.video_task.is_some(), !response.get_disconnect())
+    }
+
+    #[tokio::test]
+    async fn the_picture_goes_on_when_only_the_sound_stops() {
+        assert_eq!(after_teardown(&[96]), (true, true));
+        assert_eq!(after_teardown(&[110]), (false, true));
+        assert_eq!(after_teardown(&[96, 110]), (false, true));
+        assert!(!after_teardown(&[]).1);
+    }
+}

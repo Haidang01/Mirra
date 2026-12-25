@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "windows")]
+mod after_drop;
 mod app_looks;
 mod cmd_connect;
 mod cmd_probe;
@@ -8,11 +9,13 @@ mod cmd_setup;
 mod gui_backend;
 mod hotswap;
 mod logging;
+mod phone_trust;
 mod session_plan;
 mod session_recovery;
 #[cfg(target_os = "windows")]
 mod single_instance;
 mod toasts;
+mod wifi_share;
 
 use crate::cmd_connect::{run_airplay, run_bluetooth_check, run_demo_session, run_device_mirror};
 use crate::cmd_probe::{

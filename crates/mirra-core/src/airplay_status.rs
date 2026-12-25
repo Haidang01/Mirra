@@ -17,4 +17,6 @@ pub struct AirPlayStatus {
     pub screen_off: bool,
     /// PIN to show while a new phone pairs.
     pub pin: Option<String>,
+    /// Key of the phone that mirrors, or did last.
+    pub phone: Option<String>,
 }

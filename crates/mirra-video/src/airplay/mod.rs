@@ -20,6 +20,7 @@ use sha2::{Digest, Sha512};
 use shairplay::{AudioHandler, RaopServer};
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::watch;
 use tracing::info;
 use video_handler::MirraAirPlayVideoHandler;
@@ -78,6 +79,7 @@ pub struct AirPlayReceiver {
     telemetry: Option<TelemetryTracker>,
     audio_ctrl: Option<LiveAudioController>,
     status: watch::Sender<AirPlayStatus>,
+    lookups: watch::Sender<Option<Instant>>,
 }
 
 impl AirPlayReceiver {
@@ -88,6 +90,7 @@ impl AirPlayReceiver {
             telemetry: None,
             audio_ctrl: None,
             status: watch::Sender::default(),
+            lookups: watch::Sender::default(),
         }
     }
 
@@ -111,6 +114,12 @@ impl AirPlayReceiver {
         self.status.subscribe()
     }
 
+    /// Follows when a phone last looked this PC up, as an iPhone does when it opens the Screen
+    /// Mirroring list.
+    pub fn lookups(&self) -> watch::Receiver<Option<Instant>> {
+        self.lookups.subscribe()
+    }
+
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> Result<()> {
         let mac = parse_mac_bytes(&self.config.device_id);
         let audio_handler: Arc<dyn AudioHandler> =
@@ -125,9 +134,12 @@ impl AirPlayReceiver {
                     telemetry: self.telemetry.clone(),
                     audio_ctrl: ctrl,
                     airplay_gain_bits: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+                    lookups: self.lookups,
                 })
             } else {
-                Arc::new(SilentAudioHandler)
+                Arc::new(SilentAudioHandler {
+                    lookups: self.lookups,
+                })
             };
         if let Some(tel) = &self.telemetry {
             tel.set_requested_fps(self.config.target_fps);

@@ -34,10 +34,14 @@ No jailbreak, no app on the iPhone, free.
 - Type from the PC keyboard, including Vietnamese (Telex or VNI).
 - Paste text from the PC to the iPhone with `Ctrl+V`.
 
+**Notifications and files**
+- Shows iPhone notifications on Windows. Click one to open its app on the iPhone.
+- Sends photos and files both ways over Wi-Fi, through a page that Mirra opens in Safari on the iPhone. Drop files on the iPhone window, or open **Send and receive files**.
+
 **Connection**
 - One **Connect** button; the app shows the remaining steps.
 - A 4-digit PIN the first time, so other people on your network cannot mirror to your PC by mistake.
-- A paired iPhone reconnects over Bluetooth by itself. If the picture drops, the app tells you and waits for the iPhone.
+- A paired iPhone reconnects over Bluetooth by itself. If the picture drops, the app tells you and waits for the iPhone. Turn on *Get the picture automatically* in Settings and Mirra starts the mirroring itself; it asks you once where the Screen Mirroring button is.
 - Works on some Wi-Fi networks that block device discovery, because the PC also sends its address over Bluetooth.
 - Keeps the iPhone from locking itself while mirroring, until you have not used it from the PC for 30 minutes.
 
@@ -75,7 +79,7 @@ To remove Mirra, use **Settings > Apps** in Windows. Your settings stay in `%LOC
 4. On the iPhone, open **Settings > Bluetooth** and choose your PC.
 5. On the iPhone, swipe down from the top-right corner, tap **Screen Mirroring**, choose **Mirra**, and enter the 4-digit code shown on the PC.
 
-After that, click **Connect** on the PC and choose **Mirra** under Screen Mirroring on the iPhone.
+After that, click **Connect** on the PC and choose **Mirra** under Screen Mirroring on the iPhone. To skip that step too, turn on *Get the picture automatically* in Settings.
 
 Once connected, the main window hides and only the iPhone stays on the screen. To change settings, click the Mirra icon next to the clock. Closing the main window does not disconnect the iPhone; to quit, right-click the icon.
 
@@ -108,7 +112,8 @@ These work while the iPhone window is selected.
 ## Known limits
 
 - **The iPhone must stay unlocked.** AirPlay stops sending the picture when it locks.
-- **You start Screen Mirroring on the iPhone each time.** iOS does not let a PC do it.
+- **The first connection of an iPhone is by hand.** After that you start Screen Mirroring on the iPhone, or let Mirra tap it for you (off by default). The tapping has only been tried on one iPhone model.
+- **Mirra only controls the iPhone it knows.** To use another one, choose **Forget iPhone** in Settings first.
 - **Text cannot be copied from the iPhone to the PC** over Bluetooth.
 - **Protected video** in some apps may appear black.
 - **Telex also changes English words**, for example "test" becomes "tét". Switch the keyboard with `Ctrl+Space`.
@@ -130,6 +135,7 @@ The log is in `%LOCALAPPDATA%\Mirra\logs\mirra.log`. Look through it before you 
 ## Privacy
 
 - Picture, sound, and typing go directly between the iPhone and the PC, not through a server.
+- Files also go directly between the two, but not encrypted. Their page has an address that is hard to guess, is only open while you use it, and closes after 30 unused minutes. Use it on Wi-Fi you trust.
 - For notifications, Mirra asks the App Store for the name and icon of each app, once per app. Apple only gets the app's identifier, never the notification.
 - Settings and pairing keys stay in `%LOCALAPPDATA%\Mirra`. If you delete `airplay_pairing.json` there, every iPhone has to enter the PIN again.
 - No ads and no data collection.

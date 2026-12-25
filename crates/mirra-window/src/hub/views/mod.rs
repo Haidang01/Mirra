@@ -3,10 +3,11 @@ mod doctor;
 mod files;
 mod home;
 mod settings;
+mod share;
 
 use crate::hub::model::{
-    FileBridgeUiState, HubDoctorSummary, HubMirrorRequest, HubTab, MergedDevice, UiIntent,
-    WirelessLink,
+    FileBridgeUiState, HubDoctorSummary, HubMirrorRequest, HubTab, MergedDevice, SpotLesson,
+    UiIntent, WirelessLink,
 };
 use crate::i18n::strings;
 use crate::ios_ui::{
@@ -21,9 +22,10 @@ use egui::{
 };
 use files::{draw_ios_files_tab, format_active_drop_destination};
 use home::draw_home_tab;
-use mirra_core::{AirPlayLink, HardwareButton, MirraConfig, ResolvedLanguage};
+use mirra_core::{AirPlayLink, HardwareButton, MirraConfig, ResolvedLanguage, ShareView};
 pub(crate) use settings::configure_vietnamese_fonts;
 use settings::draw_ios_settings_tab;
+use share::draw_share_tab;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_ios_control_hub(
@@ -44,6 +46,8 @@ pub(crate) fn draw_ios_control_hub(
     doctor: Option<&HubDoctorSummary>,
     doctor_running: bool,
     files_state: &mut FileBridgeUiState,
+    share: &ShareView,
+    lesson: SpotLesson,
     audio_devices: &[String],
     config: &mut MirraConfig,
     intents: &mut Vec<UiIntent>,
@@ -90,7 +94,12 @@ pub(crate) fn draw_ios_control_hub(
                             Vec2::splat(28.0),
                         );
                         ui.scope_builder(egui::UiBuilder::new().max_rect(back_rect), |ui| {
-                            let back = lang.pick("Quay lại Cài đặt", "Back to Settings");
+                            let (page, back) = if *tab == HubTab::Share {
+                                (HubTab::Home, lang.pick("Quay lại", "Back"))
+                            } else {
+                                let back = lang.pick("Quay lại Cài đặt", "Back to Settings");
+                                (HubTab::Settings, back)
+                            };
                             if ios_circle_icon_button(
                                 ui,
                                 IosIcon::ArrowLeft,
@@ -101,7 +110,7 @@ pub(crate) fn draw_ios_control_hub(
                             )
                             .clicked()
                             {
-                                *tab = HubTab::Settings;
+                                *tab = page;
                             }
                         });
                     }
@@ -248,6 +257,15 @@ pub(crate) fn draw_ios_control_hub(
                                     config,
                                     intents,
                                 ),
+                                HubTab::Share => draw_share_tab(
+                                    ui,
+                                    pal,
+                                    lang,
+                                    share,
+                                    link.is_some_and(WirelessLink::is_complete),
+                                    config,
+                                    intents,
+                                ),
                                 HubTab::Devices => draw_ios_devices_tab(
                                     ui,
                                     pal,
@@ -278,6 +296,7 @@ pub(crate) fn draw_ios_control_hub(
                                     ui,
                                     pal,
                                     lang,
+                                    lesson,
                                     audio_devices,
                                     config,
                                     intents,
@@ -288,7 +307,20 @@ pub(crate) fn draw_ios_control_hub(
                     // Full-width & full-height AirDrop Glass Drop Overlay when dragging files over Mirra
                     // Painted mathematically dead-centered via Painter (zero off-center badge, zero deprecation warning!)
                     if files_state.drag_hovering {
-                        let drop_dest = format_active_drop_destination(files_state, config, lang);
+                        let is_cable =
+                            *tab == HubTab::Files || phone_live.is_some() && link.is_none();
+                        let (drop_dest, drop_hint) = if is_cable {
+                            let place = format_active_drop_destination(files_state, config, lang);
+                            (place, s.drop_hint)
+                        } else {
+                            (
+                                lang.pick("Qua Wi-Fi", "Over Wi-Fi").to_owned(),
+                                lang.pick(
+                                    "Thả nhiều file cùng lúc được, thư mục thì chưa",
+                                    "Several files at once, but no folders",
+                                ),
+                            )
+                        };
                         let raw_rect = body_resp.response.rect;
                         let overlay_rect = egui::Rect::from_min_max(
                             egui::Pos2::new(raw_rect.min.x, raw_rect.min.y - 3.0),
@@ -404,7 +436,11 @@ pub(crate) fn draw_ios_control_hub(
                                         egui::Pos2::new(start_x + ic_sz * 0.5, pill_center.y),
                                         Vec2::splat(ic_sz),
                                     ),
-                                    IosIcon::Folder,
+                                    if is_cable {
+                                        IosIcon::Folder
+                                    } else {
+                                        IosIcon::Wifi
+                                    },
                                     pal.accent,
                                 );
                                 p.galley(
@@ -420,7 +456,7 @@ pub(crate) fn draw_ios_control_hub(
                                 p.text(
                                     egui::Pos2::new(cx, cy + 72.0),
                                     egui::Align2::CENTER_CENTER,
-                                    s.drop_hint,
+                                    drop_hint,
                                     egui::FontId::proportional(12.0),
                                     pal.text_secondary,
                                 );
@@ -434,7 +470,7 @@ pub(crate) fn draw_ios_control_hub(
                         (HubTab::Settings, IosIcon::Sliders, s.tab_settings),
                     ];
                     let mut shown = match *tab {
-                        HubTab::Home => HubTab::Home,
+                        HubTab::Home | HubTab::Share => HubTab::Home,
                         _ => HubTab::Settings,
                     };
                     if paint_floating_tab_bar(ui, &mut shown, &items, pal) {

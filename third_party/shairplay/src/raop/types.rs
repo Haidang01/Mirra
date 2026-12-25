@@ -129,6 +129,9 @@ pub trait AudioHandler: Send + Sync + 'static {
     fn on_client_connected(&self, _addr: &str) {}
     /// Called when a client disconnects.
     fn on_client_disconnected(&self, _addr: &str) {}
+    /// Called when a phone found this receiver and asks for its details, which an iPhone does each
+    /// time it opens its list of receivers.
+    fn on_lookup(&self) {}
     /// Called when the library hits a runtime error on a connection — e.g. a
     /// pairing/pair-verify failure, a FairPlay or session-key decrypt failure, a
     /// rejected stream format, or an audio-decoder init failure. Fired at most

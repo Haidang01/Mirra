@@ -299,6 +299,7 @@ primal-check 0.3.4 | MIT OR Apache-2.0 | https://github.com/huonw/primal
 proc-macro2 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2
 profiling 1.0.18 | MIT OR Apache-2.0 | https://github.com/aclysma/profiling
 pxfm 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm
+qrcode 0.14.1 | MIT OR Apache-2.0 | https://github.com/kennytm/qrcode-rust
 quick-error 2.0.1 | MIT/Apache-2.0 | http://github.com/tailhook/quick-error
 quick-xml 0.42.0 | MIT | https://github.com/tafia/quick-xml
 quinn 0.11.12 | MIT OR Apache-2.0 | https://github.com/quinn-rs/quinn

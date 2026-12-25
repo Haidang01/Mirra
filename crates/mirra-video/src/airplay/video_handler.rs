@@ -40,6 +40,15 @@ pub(super) struct MirraAirPlayVideoHandler {
 }
 
 impl VideoHandler for MirraAirPlayVideoHandler {
+    fn phone_verified(&self, public_key: &[u8; 32]) {
+        let key = public_key.iter().map(|b| format!("{b:02x}")).collect();
+        // Told together with the picture that follows at once.
+        self.status.send_if_modified(|s| {
+            s.phone = Some(key);
+            false
+        });
+    }
+
     fn video_init(&self) -> Box<dyn VideoSession> {
         info!("AirPlay screen mirroring video session started");
         #[cfg(target_os = "windows")]
@@ -70,6 +79,8 @@ impl VideoHandler for MirraAirPlayVideoHandler {
             session,
             sessions: Arc::clone(&self.sessions),
             status: self.status.clone(),
+            started: Instant::now(),
+            last_packet: Instant::now(),
         })
     }
 }
@@ -80,11 +91,19 @@ struct MirraAirPlayVideoSession {
     session: u64,
     sessions: Arc<AtomicU64>,
     status: watch::Sender<AirPlayStatus>,
+    started: Instant,
+    last_packet: Instant,
 }
 
 /// Also runs when the connection is cut, unlike `on_video_end`.
 impl Drop for MirraAirPlayVideoSession {
     fn drop(&mut self) {
+        info!(
+            "AirPlay picture over after {} s, last packet {} ms ago, screen off: {}",
+            self.started.elapsed().as_secs(),
+            self.last_packet.elapsed().as_millis(),
+            self.status.borrow().screen_off
+        );
         // The phone may already have come back with a newer session.
         if self.sessions.load(Ordering::Acquire) == self.session {
             self.status.send_modify(|s| {
@@ -113,6 +132,7 @@ impl MirraAirPlayVideoSession {
 
 impl VideoSession for MirraAirPlayVideoSession {
     fn on_video(&mut self, packet: VideoPacket) {
+        self.last_packet = Instant::now();
         if !matches!(packet.kind, PacketKind::Plist | PacketKind::Other(_)) {
             self.show_screen_off(packet.screen_off);
         }
@@ -499,7 +519,7 @@ mod tests {
                 status: watch::Sender::default(),
                 sessions: Arc::default(),
             }))
-            .build(Arc::new(SilentAudioHandler))
+            .build(Arc::new(SilentAudioHandler::default()))
             .expect("shairplay server should build cleanly");
         let svc = server.service_info();
         assert_eq!(svc.airplay_name, "Mirra");
@@ -558,6 +578,8 @@ mod tests {
             session: 1,
             sessions: Arc::default(),
             status: watch::Sender::default(),
+            started: Instant::now(),
+            last_packet: Instant::now(),
         };
         // Five seconds of pictures while the decoder is busy.
         for timestamp in 0..300 {

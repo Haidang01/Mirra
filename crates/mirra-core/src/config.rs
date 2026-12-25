@@ -1,4 +1,5 @@
 use crate::adaptive::StreamingProfile;
+use crate::control_center::Spot;
 use crate::file_bridge::{FileBridgeTransportMode, MediaViewMode};
 use crate::i18n::AppLanguage;
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,15 @@ pub struct MirraConfig {
     pub connect_on_start: bool,
     /// Show the iPhone's notifications on this PC while it is connected over Bluetooth.
     pub show_notifications: bool,
+    /// Pause the iPhone's music when mirroring stops, so that it does not go on out loud.
+    pub pause_music_on_drop: bool,
+    /// Start the mirroring when the app opens and when it stops, by touching Control Center over
+    /// Bluetooth.
+    pub reconnect_automatically: bool,
+    /// Where Control Center shows Screen Mirroring, and the list that opens this PC, as parts of
+    /// the upright screen's width and height. Mirra cannot start the mirroring without them; the
+    /// user shows the first one once in Settings.
+    pub screen_mirroring_spots: Option<[Spot; 2]>,
     /// Show only which app has a notification, not its text.
     pub hide_notification_text: bool,
     /// Show the first-time steps on the start screen. Turned off by the first success.
@@ -151,6 +161,9 @@ impl Default for MirraConfig {
             language: AppLanguage::Vi,
             connect_on_start: false,
             show_notifications: true,
+            pause_music_on_drop: true,
+            reconnect_automatically: false,
+            screen_mirroring_spots: None,
             hide_notification_text: false,
             show_guide: true,
         }
@@ -158,6 +171,25 @@ impl Default for MirraConfig {
 }
 
 impl MirraConfig {
+    /// Name for the iPhone's Screen Mirroring list. When Mirra touches that list without seeing it,
+    /// a space in front keeps this PC above every TV, because iOS sorts by name.
+    pub fn announced_name(&self) -> String {
+        let first = if self.screen_mirroring_spots.is_some() {
+            " "
+        } else {
+            ""
+        };
+        format!("{first}{}", self.airplay_name)
+    }
+
+    /// Folder for photos and files that come from the iPhone.
+    pub fn export_dir(&self) -> PathBuf {
+        self.file_bridge_export_dir
+            .as_deref()
+            .filter(|dir| !dir.trim().is_empty())
+            .map_or_else(crate::default_file_bridge_export_dir, PathBuf::from)
+    }
+
     /// Returns `%LOCALAPPDATA%\Mirra\config.json` (or `~/.mirra/config.json`) via CWD-independent policy.
     pub fn config_path() -> PathBuf {
         crate::platform_paths::app_data_dir().join("config.json")

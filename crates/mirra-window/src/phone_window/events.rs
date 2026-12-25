@@ -154,7 +154,9 @@ impl PhoneWindow {
                             let airplay = self.options.airplay.as_ref();
                             if airplay.is_some_and(|a| a.is_screen_off()) {
                                 self.press_hardware_button(HardwareButton::Home);
-                            } else if !self.begin_edge_press() {
+                            } else if !airplay.is_some_and(|a| a.ask_for_picture())
+                                && !self.begin_edge_press()
+                            {
                                 self.begin_touch(self.cursor_pos);
                             }
                         }
@@ -174,6 +176,13 @@ impl PhoneWindow {
                         let dy = self.cursor_pos.1 - press.win_start.1;
                         let dist = (dx * dx + dy * dy).sqrt();
                         let elapsed_ms = press.started_at.elapsed().as_millis() as u64;
+                        if dist < 8.0 && !self.last_frame_landscape {
+                            let size = self.options.ios_logical_size;
+                            self.last_click = Some((
+                                press.ios_start.x / size.width.min(size.height) as f64,
+                                press.ios_start.y / size.width.max(size.height) as f64,
+                            ));
+                        }
                         if press.live_touch_active {
                             self.input_dispatcher.send(InputCommand::TouchUp(end_pt));
                         } else if press.ctrl_held && dist >= 10.0 {

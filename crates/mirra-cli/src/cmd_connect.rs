@@ -1,9 +1,10 @@
+use crate::after_drop::AfterDrop;
 use crate::hotswap::{spawn_hotswap_supervisor, ActiveTransport, SwappableInputBackend};
 use crate::session_plan::ensure_host_preflight;
 use anyhow::Result;
 use mirra_core::{
-    ConnectionType, DeviceInfo, InputBackend, LiveAudioController, MirraConfig, Point, ScreenSize,
-    SessionMode, SessionState, TelemetryTracker, VideoBackendPreference, VideoSource,
+    ConnectionType, DeviceInfo, InputBackend, KnownPhones, LiveAudioController, MirraConfig, Point,
+    ScreenSize, SessionMode, SessionState, TelemetryTracker, VideoBackendPreference, VideoSource,
 };
 use mirra_diagnostics::CapabilityRegistry;
 use mirra_input::{AirPlayBeacon, BluetoothInputBackend, MockInputBackend, WdaInputBackend};
@@ -202,11 +203,14 @@ pub(crate) fn run_device_mirror(
         let logical_size = ScreenSize::new(393, 852);
         let mut keep_awake = None;
         let input: Arc<dyn InputBackend> = if bluetooth {
-            let input = BluetoothInputBackend::start(logical_size, telemetry.clone())?;
+            let input = Arc::new(BluetoothInputBackend::start(
+                logical_size,
+                telemetry.clone(),
+            )?);
             input.set_vietnamese_input_mode(config.vietnamese_input_mode);
             keep_awake = Some(input.keep_awake());
-            crate::toasts::show_notifications_of(&input);
-            Arc::new(input)
+            crate::toasts::show_notifications_of(&input, rt.handle());
+            input
         } else if let Some(ref wda_url) = wda_url_override {
             let wda = Arc::new(WdaInputBackend::new(wda_url, telemetry.clone())?);
             let _ = rt.block_on(wda.connect());
@@ -231,7 +235,7 @@ pub(crate) fn run_device_mirror(
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let audio_ctrl = LiveAudioController::from_config(config);
         let airplay_cfg = AirPlayConfig {
-            display_name: config.airplay_name.clone(),
+            display_name: config.announced_name(),
             rtsp_port: config.airplay_rtsp_port,
             mirror_port: config.airplay_mirror_port,
             target_fps: config.target_fps,
@@ -243,17 +247,38 @@ pub(crate) fn run_device_mirror(
             .with_video_sink(frame_tx, airplay_tel)
             .with_audio_controller(audio_ctrl);
         // Kept until the window closes.
-        let _beacon = AirPlayBeacon::start(config.airplay_rtsp_port, receiver.status())
+        let _beacon = AirPlayBeacon::start(config.airplay_rtsp_port)
             .inspect_err(|e| warn!("AirPlay beacon unavailable: {e}"))
             .ok();
         if let Some(keep_awake) = keep_awake {
             keep_awake.follow(receiver.status());
         }
+        let reconnect = Arc::new(tokio::sync::Notify::new());
+        let known = KnownPhones::shared();
         let airplay = AirPlayNotices {
+            trust: crate::phone_trust::follow(
+                rt.handle(),
+                receiver.status(),
+                input.clone(),
+                known.clone(),
+                shutdown_rx.clone(),
+            ),
+            reconnect: (config.screen_mirroring_spots.is_some() && input.is_connected().is_some())
+                .then(|| reconnect.clone()),
             status: receiver.status(),
             receiver_name: config.airplay_name.clone(),
             language: config.language.resolve(),
         };
+        rt.spawn(
+            AfterDrop {
+                status: receiver.status(),
+                lookups: receiver.lookups(),
+                known,
+                input: input.clone(),
+                wish: reconnect.clone(),
+            }
+            .run(shutdown_rx.clone()),
+        );
         rt.spawn(async move {
             if let Err(e) = receiver.run(shutdown_rx).await {
                 warn!("AirPlay receiver exited: {e}");

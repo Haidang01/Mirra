@@ -10,7 +10,7 @@ use mirra_core::{MirraError, Result};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
@@ -49,6 +49,7 @@ enum Command {
 pub struct HidPeripheral {
     commands: mpsc::Sender<Command>,
     connected: Arc<AtomicBool>,
+    phone_id: Arc<Mutex<Option<String>>>,
 }
 
 fn bluetooth_error(e: windows::core::Error) -> MirraError {
@@ -83,6 +84,8 @@ impl HidPeripheral {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let connected = Arc::new(AtomicBool::new(false));
         let thread_connected = Arc::clone(&connected);
+        let phone_id = Arc::<Mutex<Option<String>>>::default();
+        let thread_phone_id = Arc::clone(&phone_id);
         // Weak, so that the event handlers do not keep the thread's inbox open.
         let events = commands.downgrade();
         let timer = commands.downgrade();
@@ -100,7 +103,13 @@ impl HidPeripheral {
             .spawn(move || match Server::publish(events) {
                 Ok(server) => {
                     let _ = ready_tx.send(Ok(()));
-                    server.run(inbox, &thread_connected, &keep_awake, &notifications);
+                    server.run(
+                        inbox,
+                        &thread_connected,
+                        &thread_phone_id,
+                        &keep_awake,
+                        &notifications,
+                    );
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -112,7 +121,16 @@ impl HidPeripheral {
         Ok(Self {
             commands,
             connected,
+            phone_id,
         })
+    }
+
+    /// Bluetooth address of the phone that listens to touch reports.
+    pub fn phone_id(&self) -> Option<String> {
+        self.phone_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// `true` while a paired phone listens to touch reports.
@@ -376,6 +394,7 @@ impl Server {
         mut self,
         mut inbox: mpsc::Receiver<Command>,
         connected: &AtomicBool,
+        phone_id: &Mutex<Option<String>>,
         keep_awake: &KeepAwake,
         notifications: &PhoneNotifications,
     ) {
@@ -421,7 +440,12 @@ impl Server {
                     }
                 }
             }
-            let now = self.phone(reports::TOUCH_REPORT).is_some();
+            let phone = self.phone(reports::TOUCH_REPORT);
+            let now = phone.is_some();
+            // Windows names it "BluetoothLE#BluetoothLE<this PC>-<the phone>".
+            *phone_id.lock().unwrap_or_else(PoisonError::into_inner) = phone
+                .and_then(|phone| device_id(&phone).ok())
+                .and_then(|id| Some(id.to_string().rsplit_once('-')?.1.to_string()));
             if connected.swap(now, Ordering::Relaxed) != now {
                 if !now {
                     listener = None;

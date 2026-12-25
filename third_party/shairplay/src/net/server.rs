@@ -347,7 +347,7 @@ impl HttpServer {
         self.port
     }
 
-    /// Stop the server and close all listeners.
+    /// Stop the server and close all listeners and connections.
     pub(crate) async fn stop(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
@@ -571,13 +571,21 @@ fn spawn_accept_loop(
                     };
                     detect_lost_peer(&stream);
                     let cb = callbacks.clone();
+                    let mut stopped = shutdown_rx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
                         let handler = match cb.conn_init(local, remote) {
                             Some(h) => h,
                             None => return,
                         };
-                        process_connection(stream, handler, remote, config).await;
+                        // A phone that mirrors keeps its connection for hours, so stopping ends it too.
+                        // Otherwise the phone would go on with a receiver that nobody sees.
+                        tokio::select! {
+                            () = process_connection(stream, handler, remote, config) => {}
+                            _ = stopped.wait_for(|stop| *stop) => {
+                                tracing::info!(%remote, "Connection closed: the receiver stops");
+                            }
+                        }
                     });
                 }
                 _ = shutdown_rx.changed() => {
@@ -661,6 +669,44 @@ mod tests {
             "server should have closed"
         );
         task.await.unwrap();
+    }
+
+    struct OneHandler(std::sync::Mutex<Option<Box<dyn ConnectionHandler>>>);
+    impl HttpdCallbacks for OneHandler {
+        fn conn_init(
+            self: Arc<Self>,
+            _: SocketAddr,
+            _: SocketAddr,
+        ) -> Option<Box<dyn ConnectionHandler>> {
+            self.0.lock().unwrap().take()
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_ends_the_connections_that_are_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = watch::channel(false);
+        spawn_accept_loop(
+            listener,
+            Arc::new(OneHandler(std::sync::Mutex::new(Some(Box::new(OkHandler {
+                disconnect: false,
+            }))))),
+            Arc::new(Semaphore::new(1)),
+            stopped,
+            ConnectionConfig::default(),
+        );
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut tmp = [0u8; 1024];
+        assert!(client.read(&mut tmp).await.unwrap() > 0);
+
+        stop.send(true).unwrap();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), client.read(&mut tmp));
+        assert_eq!(end.await.expect("still connected").unwrap(), 0);
     }
 
     struct InvalidConsumptionHandler;

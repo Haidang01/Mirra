@@ -970,6 +970,9 @@ fn setup_stream_video(
     tracing::info!(video_port, "Video stream TCP port opened");
 
     if let Some(vh) = &conn.shared.video_handler {
+        if let Some(key) = conn.phone_key.filter(|_| conn.pin_verified) {
+            vh.phone_verified(&key);
+        }
         let session = vh.video_init();
         let live = crate::raop::screen_pin::LiveStream::start(&conn.shared.live_streams);
         let task = tokio::spawn(async move {

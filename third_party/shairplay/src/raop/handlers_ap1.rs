@@ -54,6 +54,9 @@ pub(crate) struct RaopConnection {
     /// This connection belongs to a phone that entered the PIN, now or earlier.
     #[cfg(feature = "video")]
     pub(crate) pin_verified: bool,
+    /// The key that this phone proved to own; only valid while `pin_verified`.
+    #[cfg(feature = "video")]
+    pub(crate) phone_key: Option<[u8; 32]>,
     /// The mirroring stream; it ends together with the connection that started it.
     #[cfg(feature = "video")]
     pub(crate) video_task: Option<crate::raop::screen_pin::TaskGuard>,

@@ -37,6 +37,8 @@ pub struct VideoPacket {
 
 /// Factory for creating video sessions. Implement this to receive video data.
 pub trait VideoHandler: Send + Sync + 'static {
+    /// Called right before `video_init` with the key of a phone that entered the PIN.
+    fn phone_verified(&self, _public_key: &[u8; 32]) {}
     /// Called when a new video stream is established.
     fn video_init(&self) -> Box<dyn VideoSession>;
 }

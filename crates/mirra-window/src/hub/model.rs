@@ -1,9 +1,10 @@
 use super::tray::TrayAction;
 use crate::MirrorWindowOptions;
+use mirra_core::control_center::Spot;
 use mirra_core::{
     AirPlayLink, ConnectionType, FileBridgeOverview, HardwareButton, InputBackend, MediaFilter,
     MediaItem, MirraConfig, MirraError, RemoteFileEntry, Result, TelemetryTracker,
-    TransferProgress, TransferSummary, VideoFrame,
+    TransferProgress, TransferSummary, VideoFrame, WifiShare,
 };
 use mirra_diagnostics::{DiagnosticReport, FixAction};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -354,6 +355,8 @@ pub trait HubBackendCallbacks: Send + Sync + 'static {
     fn reveal_developer_mode(&self, config: &MirraConfig) -> Result<String>;
     fn run_doctor(&self, config: &MirraConfig) -> HubDoctorSummary;
     fn apply_doctor_fix(&self, action: &FixAction) -> Result<String>;
+    /// Opens the web page through which an iPhone on the same Wi-Fi fetches and sends files.
+    fn open_wifi_share(&self, share: Arc<WifiShare>, config: &MirraConfig) -> Result<()>;
     fn list_audio_devices(&self) -> Vec<String> {
         Vec::new()
     }
@@ -518,6 +521,7 @@ pub(super) enum HubEvent {
     PhoneFrameReady,
     Tray(TrayAction),
     HubRepaint,
+    ShareFiles(Vec<PathBuf>),
     HubAnimTick,
     DevicesLoaded(Vec<HubDeviceEntry>),
     MirrorStarted(std::result::Result<HubMirrorLaunch, String>),
@@ -557,6 +561,8 @@ pub(super) enum HubEvent {
 pub(crate) enum HubTab {
     Home,
     /// USB cable and iOS 27, opened from the settings.
+    /// Files over Wi-Fi.
+    Share,
     Devices,
     Files,
     Doctor,
@@ -577,6 +583,19 @@ impl WirelessLink {
     pub(crate) fn is_complete(&self) -> bool {
         self.picture == AirPlayLink::Live && self.touch == TouchLink::Ready
     }
+}
+
+/// Learning where the iPhone's Control Center has Screen Mirroring.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) enum SpotLesson {
+    /// The phone has to be connected first.
+    #[default]
+    NoPhone,
+    Ready,
+    /// Control Center is open, and the user clicks Screen Mirroring in the phone window.
+    Click,
+    /// The user tells whether the click there opened the list of receivers.
+    Check(Spot),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -605,6 +624,11 @@ pub(crate) enum UiIntent {
     DismissConnectError,
     OpenDoctorTab,
     OpenTab(HubTab),
+    OpenShare,
+    CloseShare,
+    PickFilesToShare,
+    WithdrawFile(u64),
+    OpenShareOnPhone,
     OpenBluetoothSettings,
     MountDdi,
     WifiPair,
@@ -619,6 +643,10 @@ pub(crate) enum UiIntent {
     ToggleMiniMode,
     RefreshAudioDevices,
     SaveConfig,
+    /// Starts to learn where Screen Mirroring is, or starts over.
+    LearnSpot,
+    ConfirmSpot,
+    StopLearning,
     ResetConfig,
     // --- Native File & Media Bridge ---
     RefreshFileBridge,

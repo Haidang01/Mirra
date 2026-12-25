@@ -2,13 +2,14 @@
 
 use crate::app_looks::{AppLook, AppLooks};
 use anyhow::Result;
-use mirra_core::MirraConfig;
+use mirra_core::{InputBackend, MirraConfig, ResolvedLanguage};
 use mirra_input::{BluetoothInputBackend, NotificationSink, PhoneNotification};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::runtime::Handle;
 use tracing::{debug, info, warn};
 use windows::core::{w, IInspectable, HSTRING, PCWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
@@ -26,15 +27,42 @@ use windows::UI::Notifications::{
 /// Name under which Windows keeps Mirra's notifications and the user's choices about them.
 const APP_ID: &str = "Mirra.App";
 
-/// Shows the notifications of the iPhone that `input` controls.
-pub fn show_notifications_of(input: &BluetoothInputBackend) {
-    match Toasts::new() {
+/// Shows the notifications of the iPhone that `input` controls. A click opens the app.
+pub fn show_notifications_of(input: &Arc<BluetoothInputBackend>, runtime: &Handle) {
+    let opener = AppOpener {
+        // `input` owns the notifications, so owning it back would keep both forever.
+        input: Arc::downgrade(input),
+        runtime: runtime.clone(),
+    };
+    match Toasts::new(opener) {
         Ok(toasts) => input.notifications().deliver_to(Arc::new(toasts)),
         Err(e) => warn!("Windows notifications unavailable: {e}"),
     }
 }
 
+#[derive(Clone)]
+struct AppOpener {
+    input: Weak<BluetoothInputBackend>,
+    runtime: Handle,
+}
+
+impl AppOpener {
+    fn open(&self, app: String) {
+        let Some(input) = self.input.upgrade() else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            match input.open_by_search(&app).await {
+                Ok(true) => info!("Opened the app of a notification on the iPhone"),
+                Ok(false) => info!("The app was not opened: the iPhone is not on the screen"),
+                Err(e) => warn!("The app of a notification was not opened: {e}"),
+            }
+        });
+    }
+}
+
 struct Toasts {
+    opener: AppOpener,
     looks: AppLooks,
     notifier: ToastNotifier,
     /// Numbers from the iPhone start over with each connection, so each run has its own group.
@@ -44,11 +72,12 @@ struct Toasts {
 }
 
 impl Toasts {
-    fn new() -> Result<Self> {
+    fn new(opener: AppOpener) -> Result<Self> {
         register_app()?;
         let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let icons = mirra_core::platform_paths::app_data_dir().join("app-icons");
         Ok(Self {
+            opener,
             looks: AppLooks::new(icons),
             notifier: ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())?,
             group: format!("{started:x}").into(),
@@ -65,8 +94,14 @@ impl Toasts {
         toast.SetTag(&notification.id.to_string().into())?;
         toast.SetGroup(&self.group)?;
         toast.SetExpiresOnReboot(true)?;
-        toast.Activated(&TypedEventHandler::<_, IInspectable>::new(|_, _| {
+        let opener = self.opener.clone();
+        // Leaving a ringing call to look for the app would only be in the way.
+        let app = (!notification.is_ringing).then(|| look.name.clone());
+        toast.Activated(&TypedEventHandler::<_, IInspectable>::new(move |_, _| {
             bring_phone_forward();
+            if let Some(app) = &app {
+                opener.open(app.clone());
+            }
             Ok(())
         }))?;
         toast.Failed(&TypedEventHandler::new(
@@ -82,6 +117,53 @@ impl Toasts {
             shown.insert(notification.id, toast);
         }
         Ok(())
+    }
+}
+
+/// Tells that files from the iPhone are on this PC. A click opens their folder.
+pub fn files_received(count: usize, last: &Path, folder: &Path, language: ResolvedLanguage) {
+    /// A click only reaches a notification that is kept.
+    static SHOWN: Mutex<Option<ToastNotification>> = Mutex::new(None);
+    let show = || -> Result<ToastNotification> {
+        register_app()?;
+        let name = last.file_name().unwrap_or_default().to_string_lossy();
+        let (title, text) = match (language, count) {
+            (ResolvedLanguage::Vi, 1) => ("Đã nhận file từ iPhone", name.into_owned()),
+            (ResolvedLanguage::En, 1) => ("File received from the iPhone", name.into_owned()),
+            (ResolvedLanguage::Vi, _) => ("Đã nhận file từ iPhone", format!("{count} file")),
+            (ResolvedLanguage::En, _) => {
+                ("Files received from the iPhone", format!("{count} files"))
+            }
+        };
+        let document = XmlDocument::new()?;
+        let texts = format!(
+            "<text>{}</text><text>{}</text>",
+            escape(title),
+            escape(&text)
+        );
+        document.LoadXml(
+            &format!("<toast><visual><binding template=\"ToastGeneric\">{texts}</binding></visual></toast>")
+                .into(),
+        )?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        toast.SetExpiresOnReboot(true)?;
+        let folder: PathBuf = folder.into();
+        toast.Activated(&TypedEventHandler::<_, IInspectable>::new(move |_, _| {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(&folder)
+                .spawn();
+            Ok(())
+        }))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())?.Show(&toast)?;
+        Ok(toast)
+    };
+    match show() {
+        Ok(toast) => {
+            if let Ok(mut shown) = SHOWN.lock() {
+                *shown = Some(toast);
+            }
+        }
+        Err(e) => warn!("Windows did not show that files came: {e}"),
     }
 }
 
@@ -266,6 +348,7 @@ mod tests {
             subtitle: String::new(),
             message: "Ăn cơm\u{0} chưa?".into(),
             is_silent: false,
+            is_ringing: false,
         }
     }
 
@@ -309,7 +392,12 @@ mod tests {
     #[test]
     #[ignore = "shows notifications on this PC"]
     fn shows_real_notifications() {
-        let toasts = Toasts::new().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let toasts = Toasts::new(AppOpener {
+            input: Weak::new(),
+            runtime: runtime.handle().clone(),
+        })
+        .unwrap();
         let sample = |id| PhoneNotification {
             id,
             app_id: ["com.beeasy.shopee.vn", "com.apple.MobileSMS", ""][id as usize - 1].into(),

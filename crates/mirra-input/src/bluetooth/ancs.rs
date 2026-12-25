@@ -19,6 +19,8 @@ const FLAG_SILENT: u8 = 1 << 0;
 /// It was already on the phone before the PC connected.
 const FLAG_PRE_EXISTING: u8 = 1 << 2;
 
+const CATEGORY_INCOMING_CALL: u8 = 1;
+
 const APP_ID: u8 = 0;
 const TITLE: u8 = 1;
 const SUBTITLE: u8 = 2;
@@ -46,6 +48,15 @@ pub struct PhoneNotification {
     pub subtitle: String,
     pub message: String,
     pub is_silent: bool,
+    /// A call that waits to be answered.
+    pub is_ringing: bool,
+}
+
+/// What the announcement already tells about a notification.
+#[derive(Clone, Copy, Default)]
+struct Traits {
+    is_silent: bool,
+    is_ringing: bool,
 }
 
 /// What to do after something arrived from the iPhone.
@@ -61,7 +72,7 @@ pub(super) enum Step {
 enum Asked {
     Notification {
         id: u32,
-        is_silent: bool,
+        traits: Traits,
     },
     App {
         id: String,
@@ -72,7 +83,7 @@ enum Asked {
 /// The conversation with one connected iPhone. Asks one question at a time.
 #[derive(Default)]
 pub(super) struct Conversation {
-    waiting: VecDeque<(u32, bool)>,
+    waiting: VecDeque<(u32, Traits)>,
     asked: Option<Asked>,
     /// The notification being asked about was removed on the phone in the meantime.
     is_gone: bool,
@@ -90,7 +101,7 @@ impl Conversation {
 
     /// Handles a Notification Source packet. Without `is_wanted` no text is ever asked for.
     pub fn announced(&mut self, packet: &[u8], is_wanted: bool) -> Vec<Step> {
-        let &[event, flags, _category, _count, a, b, c, d, ..] = packet else {
+        let &[event, flags, category, _count, a, b, c, d, ..] = packet else {
             return Vec::new();
         };
         let id = u32::from_le_bytes([a, b, c, d]);
@@ -112,7 +123,11 @@ impl Conversation {
                 if self.waiting.len() == MAX_WAITING {
                     self.waiting.pop_front();
                 }
-                self.waiting.push_back((id, flags & FLAG_SILENT != 0));
+                let traits = Traits {
+                    is_silent: flags & FLAG_SILENT != 0,
+                    is_ringing: category == CATEGORY_INCOMING_CALL,
+                };
+                self.waiting.push_back((id, traits));
                 self.ask_next()
             }
             _ => Vec::new(),
@@ -132,8 +147,8 @@ impl Conversation {
         }
         let mut steps = Vec::new();
         match &self.asked {
-            Some(Asked::Notification { id, is_silent }) => {
-                let Some(found) = parse_notification(&self.answer, *id, *is_silent) else {
+            Some(Asked::Notification { id, traits }) => {
+                let Some(found) = parse_notification(&self.answer, *id, *traits) else {
                     return self.give_up_if_too_long();
                 };
                 let mut notification = found;
@@ -223,10 +238,10 @@ impl Conversation {
         }
         self.answer.clear();
         self.is_gone = false;
-        let Some((id, is_silent)) = self.waiting.pop_front() else {
+        let Some((id, traits)) = self.waiting.pop_front() else {
             return Vec::new();
         };
-        self.asked = Some(Asked::Notification { id, is_silent });
+        self.asked = Some(Asked::Notification { id, traits });
         vec![Step::Ask(ask_notification(id))]
     }
 }
@@ -264,7 +279,7 @@ fn take_attribute(rest: &mut &[u8]) -> Option<(u8, String)> {
 }
 
 /// The notification without the name of its app, once all of the answer is there.
-fn parse_notification(answer: &[u8], id: u32, is_silent: bool) -> Option<PhoneNotification> {
+fn parse_notification(answer: &[u8], id: u32, traits: Traits) -> Option<PhoneNotification> {
     let mut rest = answer.strip_prefix(&[GET_NOTIFICATION])?;
     rest = rest.strip_prefix(&id.to_le_bytes())?;
     let mut texts: [String; 4] = Default::default();
@@ -282,7 +297,8 @@ fn parse_notification(answer: &[u8], id: u32, is_silent: bool) -> Option<PhoneNo
         title,
         subtitle,
         message,
-        is_silent,
+        is_silent: traits.is_silent,
+        is_ringing: traits.is_ringing,
     })
 }
 
@@ -326,6 +342,21 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn tells_a_ringing_call_from_a_missed_one() {
+        for (category, is_ringing) in [(CATEGORY_INCOMING_CALL, true), (2, false)] {
+            let mut talk = Conversation::default();
+            let mut packet = announce(EVENT_ADDED, 0, 3);
+            packet[2] = category;
+            talk.announced(&packet, true);
+            let steps = talk.answered(&answer(3, ["", "Mẹ", "", "Cuộc gọi đến"]));
+            let [Step::Show(call)] = &steps[..] else {
+                panic!("{steps:?}");
+            };
+            assert_eq!(call.is_ringing, is_ringing);
+        }
+    }
+
     fn zalo(id: u32, message: &str) -> PhoneNotification {
         PhoneNotification {
             id,
@@ -335,6 +366,7 @@ mod tests {
             subtitle: String::new(),
             message: message.into(),
             is_silent: false,
+            is_ringing: false,
         }
     }
 

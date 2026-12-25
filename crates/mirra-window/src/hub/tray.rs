@@ -38,6 +38,7 @@ const ICON_ID: u32 = 1;
 pub(super) enum TrayAction {
     Open,
     Settings,
+    Share,
     ShowPhone,
     Connect,
     Disconnect,
@@ -284,6 +285,11 @@ fn menu(state: TrayState) -> Vec<Option<(TrayAction, &'static str)>> {
             "Show the iPhone window",
         ));
     }
+    entries.push(entry(
+        TrayAction::Share,
+        "Gửi, nhận file",
+        "Send and receive files",
+    ));
     entries.push(entry(TrayAction::Settings, "Cài đặt", "Settings"));
     entries.push(None);
     entries.push(if state.phone_is_open {
@@ -373,8 +379,11 @@ mod tests {
     #[test]
     fn the_menu_fits_the_connection() {
         use TrayAction::*;
-        assert_eq!(actions(false), [Open, Settings, Connect, Quit]);
-        assert_eq!(actions(true), [Open, ShowPhone, Settings, Disconnect, Quit]);
+        assert_eq!(actions(false), [Open, Share, Settings, Connect, Quit]);
+        assert_eq!(
+            actions(true),
+            [Open, ShowPhone, Share, Settings, Disconnect, Quit]
+        );
     }
 
     #[test]
