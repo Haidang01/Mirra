@@ -36,6 +36,64 @@ pub(super) fn draw_ios_settings_tab(
     });
     ui.add_space(14.0);
 
+    ui.label(
+        RichText::new(lang.pick("THÔNG BÁO", "NOTIFICATIONS"))
+            .size(11.2)
+            .strong()
+            .color(pal.text_tertiary),
+    );
+    ui.add_space(6.0);
+    glass_card_full(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(lang.pick(
+                    "Hiện thông báo iPhone trên máy tính",
+                    "Show iPhone notifications on this PC",
+                ))
+                .size(13.5)
+                .color(pal.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ios_switch(ui, &mut config.show_notifications, pal).changed() {
+                    intents.push(UiIntent::SaveConfig);
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(lang.pick(
+                "Có khi iPhone đang nối với Mirra. Trên iPhone: Cài đặt > Bluetooth > (i) cạnh tên máy tính, bật Chia sẻ thông báo hệ thống.",
+                "While the iPhone is connected to Mirra. On the iPhone: Settings > Bluetooth > (i) next to this PC, turn on Share System Notifications.",
+            ))
+            .size(11.4)
+            .color(pal.text_tertiary),
+        );
+
+        ios_hairline(ui, pal, 0.0);
+
+        ui.horizontal(|ui| {
+            let label_color = if config.show_notifications {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            ui.label(
+                RichText::new(lang.pick(
+                    "Ẩn nội dung, chỉ hiện tên app",
+                    "Hide the text, show only the app",
+                ))
+                .size(13.5)
+                .color(label_color),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ios_switch(ui, &mut config.hide_notification_text, pal).changed() {
+                    intents.push(UiIntent::SaveConfig);
+                }
+            });
+        });
+    });
+    ui.add_space(14.0);
+
     // 1. AUDIO
     ui.label(
         RichText::new(s.section_audio)

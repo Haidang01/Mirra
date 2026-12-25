@@ -22,9 +22,10 @@ impl KeepAwake {
 
     /// Only while mirroring: a key press would light up a locked iPhone.
     pub(super) fn is_mirroring(&self) -> bool {
-        self.0
-            .get()
-            .is_some_and(|status| status.borrow().link == AirPlayLink::Live)
+        self.0.get().is_some_and(|status| {
+            let status = status.borrow();
+            status.link == AirPlayLink::Live && !status.screen_off
+        })
     }
 }
 
@@ -110,6 +111,8 @@ mod tests {
         assert!(!keep_awake.is_mirroring());
         status.send_modify(|s| s.link = AirPlayLink::Live);
         assert!(keep_awake.is_mirroring());
+        status.send_modify(|s| s.screen_off = true);
+        assert!(!keep_awake.is_mirroring());
         status.send_modify(|s| s.link = AirPlayLink::Lost);
         assert!(!keep_awake.is_mirroring());
     }

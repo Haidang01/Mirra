@@ -4,6 +4,7 @@
 //! Shin-plaster, MIT License (see `LICENSE-IceScreenTouch`). All Bluetooth calls run on one thread, in order.
 
 use super::keep_awake::{KeepAwake, KeepAwakeTimer};
+use super::notifications::{Listener, PhoneNotifications};
 use super::reports;
 use mirra_core::{MirraError, Result};
 use std::collections::HashMap;
@@ -77,7 +78,7 @@ pub(super) fn buffer(bytes: &[u8]) -> windows::core::Result<IBuffer> {
 
 impl HidPeripheral {
     /// Publishes the services and starts advertising. Blocks for a moment while Windows does so.
-    pub fn start(keep_awake: KeepAwake) -> Result<Self> {
+    pub fn start(keep_awake: KeepAwake, notifications: PhoneNotifications) -> Result<Self> {
         let (commands, inbox) = mpsc::channel(64);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let connected = Arc::new(AtomicBool::new(false));
@@ -99,7 +100,7 @@ impl HidPeripheral {
             .spawn(move || match Server::publish(events) {
                 Ok(server) => {
                     let _ = ready_tx.send(Ok(()));
-                    server.run(inbox, &thread_connected, &keep_awake);
+                    server.run(inbox, &thread_connected, &keep_awake, &notifications);
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -376,7 +377,9 @@ impl Server {
         mut inbox: mpsc::Receiver<Command>,
         connected: &AtomicBool,
         keep_awake: &KeepAwake,
+        notifications: &PhoneNotifications,
     ) {
+        let mut listener: Option<Listener> = None;
         let mut missed_checks = 0;
         let mut awake = KeepAwakeTimer::new(Instant::now());
         while let Some(command) = inbox.blocking_recv() {
@@ -392,6 +395,12 @@ impl Server {
                 Command::SubscribersChanged => {}
                 Command::HealthCheck => {
                     self.log_interval();
+                    if listener.is_none() {
+                        listener = self
+                            .phone(reports::TOUCH_REPORT)
+                            .and_then(|phone| device_id(&phone).ok())
+                            .and_then(|id| notifications.listen(id));
+                    }
                     if self.is_published() || self.phone(reports::TOUCH_REPORT).is_some() {
                         missed_checks = 0;
                     } else {
@@ -415,6 +424,7 @@ impl Server {
             let now = self.phone(reports::TOUCH_REPORT).is_some();
             if connected.swap(now, Ordering::Relaxed) != now {
                 if !now {
+                    listener = None;
                     // The next connection has to ask for the fast interval again.
                     self.phones.clear();
                 }
@@ -431,13 +441,10 @@ impl Server {
     fn phone(&mut self, report_id: u8) -> Option<GattSubscribedClient> {
         let report = &self.reports.iter().find(|(id, _)| *id == report_id)?.1;
         let clients: Vec<_> = report.SubscribedClients().ok()?.into_iter().collect();
-        clients.into_iter().rev().find(|client| {
-            let id = client
-                .Session()
-                .and_then(|s| s.DeviceId())
-                .and_then(|d| d.Id());
-            id.is_ok_and(|id| self.is_paired(&id))
-        })
+        clients
+            .into_iter()
+            .rev()
+            .find(|client| device_id(client).is_ok_and(|id| self.is_paired(&id)))
     }
 
     fn is_paired(&mut self, id: &HSTRING) -> bool {
@@ -527,6 +534,10 @@ impl Server {
             )))
         }
     }
+}
+
+fn device_id(client: &GattSubscribedClient) -> windows::core::Result<HSTRING> {
+    client.Session()?.DeviceId()?.Id()
 }
 
 fn advertising(on: bool) -> windows::core::Result<GattServiceProviderAdvertisingParameters> {

@@ -23,17 +23,35 @@ pub(crate) struct Notice {
 impl AirPlayNotices {
     /// Without a picture the user cannot see where a click would land.
     pub(crate) fn has_picture(&self) -> bool {
-        self.status.borrow().link == AirPlayLink::Live
+        let status = self.status.borrow();
+        status.link == AirPlayLink::Live && !status.screen_off
+    }
+
+    /// The phone still listens, but shows nothing.
+    pub(crate) fn is_screen_off(&self) -> bool {
+        let status = self.status.borrow();
+        status.link == AirPlayLink::Live && status.screen_off
     }
 
     pub(crate) fn current(&self) -> Option<Notice> {
-        let AirPlayStatus { link, pin } = self.status.borrow().clone();
+        let AirPlayStatus {
+            link,
+            screen_off,
+            pin,
+        } = self.status.borrow().clone();
         let pick = |vi, en| self.language.pick(vi, en);
         if pin.is_some() {
             return Some(Notice {
                 title: pick("Nhập mã này trên iPhone", "Enter this code on the iPhone"),
                 pin,
                 body: pick("Mỗi iPhone chỉ phải nhập một lần", "Once for each iPhone").into(),
+            });
+        }
+        if link == AirPlayLink::Live && screen_off {
+            return Some(Notice {
+                title: pick("iPhone đang tắt màn hình", "The iPhone screen is off"),
+                pin: None,
+                body: pick("Bấm vào đây để bật lại", "Click here to turn it on").into(),
             });
         }
         let title = match link {
@@ -114,14 +132,25 @@ mod tests {
         });
         assert_eq!(notices.current(), None);
         assert!(notices.has_picture());
+        status.send_modify(|s| s.screen_off = true);
+        assert!(notices.current().is_some());
+        assert!(!notices.has_picture());
     }
 
     /// Every message must fit on the phone's screen in the smallest window.
     #[test]
     fn notices_fit_the_smallest_window() {
-        for link in [AirPlayLink::Waiting, AirPlayLink::Lost] {
+        for (link, screen_off) in [
+            (AirPlayLink::Waiting, false),
+            (AirPlayLink::Lost, false),
+            (AirPlayLink::Live, true),
+        ] {
             for pin in [None, Some("0427".to_string())] {
-                let (_status, rx) = watch::channel(AirPlayStatus { link, pin });
+                let (_status, rx) = watch::channel(AirPlayStatus {
+                    link,
+                    screen_off,
+                    pin,
+                });
                 let notices = AirPlayNotices {
                     status: rx,
                     receiver_name: "Mirra".into(),

@@ -13,6 +13,8 @@ pub enum AirPlayLink {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AirPlayStatus {
     pub link: AirPlayLink,
+    /// The phone still mirrors, but its screen is off: the picture stands still.
+    pub screen_off: bool,
     /// PIN to show while a new phone pairs.
     pub pin: Option<String>,
 }

@@ -107,8 +107,10 @@ impl OrderedInputDispatcher {
 
     pub(crate) fn send(&self, cmd: InputCommand) {
         // Never act on the phone blindly. A finger already down must still be lifted.
-        if self.airplay.as_ref().is_some_and(|a| !a.has_picture())
-            && !matches!(cmd, InputCommand::TouchUp(_))
+        // The buttons still work while the screen is off: they turn it on.
+        if self.airplay.as_ref().is_some_and(|a| {
+            !a.has_picture() && !(a.is_screen_off() && matches!(cmd, InputCommand::PressButton(_)))
+        }) && !matches!(cmd, InputCommand::TouchUp(_))
         {
             return;
         }

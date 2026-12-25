@@ -5,8 +5,11 @@ use mirra_core::config::UiThemeMode;
 use mirra_core::{MirraError, Result};
 use std::sync::Arc;
 use tracing::warn;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_RESTORE};
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
 pub(super) const HUB_SIZE: LogicalSize<f64> = LogicalSize::new(480.0, 680.0);
@@ -25,6 +28,33 @@ pub(super) struct HubGpuSurface {
 }
 
 impl HubGpuSurface {
+    /// `false` while the window is minimized or hidden.
+    pub(super) fn is_showing(&self) -> bool {
+        self.window.is_visible() != Some(false) && self.window.is_minimized() != Some(true)
+    }
+
+    /// Takes the window off the screen and the taskbar.
+    pub(super) fn hide(&self) {
+        self.show_command(SW_HIDE);
+    }
+
+    /// Shows the window in front, whether it was hidden, minimized or covered.
+    pub(super) fn bring_forward(&self) {
+        self.show_command(SW_RESTORE);
+        self.window.focus_window();
+        self.window.request_redraw();
+    }
+
+    // Not with winit's `set_visible`: a second start of Mirra shows this window from outside, and
+    // winit would then still take it for hidden.
+    fn show_command(&self, command: SHOW_WINDOW_CMD) {
+        if let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
+        {
+            // SAFETY: the handle belongs to `self.window`.
+            let _ = unsafe { ShowWindow(HWND(handle.hwnd.get() as *mut _), command) };
+        }
+    }
+
     pub(super) fn create(event_loop: &ActiveEventLoop, look: (UiThemeMode, bool)) -> Result<Self> {
         let mut attrs = WindowAttributes::default()
             .with_title("Mirra")

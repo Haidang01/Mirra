@@ -1,3 +1,4 @@
+use super::tray::TrayAction;
 use crate::MirrorWindowOptions;
 use mirra_core::{
     AirPlayLink, ConnectionType, FileBridgeOverview, HardwareButton, InputBackend, MediaFilter,
@@ -515,6 +516,7 @@ pub trait HubBackendCallbacks: Send + Sync + 'static {
 
 pub(super) enum HubEvent {
     PhoneFrameReady,
+    Tray(TrayAction),
     HubRepaint,
     HubAnimTick,
     DevicesLoaded(Vec<HubDeviceEntry>),

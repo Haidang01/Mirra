@@ -1,3 +1,4 @@
+mod edge_swipe;
 mod gpu;
 pub mod hub;
 pub mod i18n;
@@ -8,6 +9,7 @@ mod ios_ui;
 mod layout;
 mod notice;
 mod phone_window;
+mod pointer;
 pub mod scheduler;
 #[cfg(test)]
 mod screenshot_gen;

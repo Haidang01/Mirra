@@ -2,6 +2,7 @@ mod events;
 mod resize;
 mod screenshot;
 
+use crate::edge_swipe::{self, EdgePress};
 use crate::gpu::GpuRenderer;
 use crate::icon::with_app_icon;
 use crate::input_dispatch::{InputCommand, OrderedInputDispatcher};
@@ -21,7 +22,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tracing::{info, warn};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
@@ -72,9 +73,14 @@ pub(crate) struct PhoneWindow {
     pub(super) cursor_pos: (f64, f64),
     pub(super) modifiers: ModifiersState,
     left_press: Option<PressState>,
+    /// A press near an edge of the screen, until it is clear what it is.
+    pub(super) edge_press: Option<EdgePress>,
+    rt_handle: Handle,
     pub(crate) always_on_top: bool,
     pub(crate) orientation: PhoneOrientation,
     pub(super) last_frame_landscape: bool,
+    /// Side to turn to when the video becomes landscape: the last one the user chose for one.
+    landscape_side: PhoneOrientation,
     pub(super) frame_portrait_size: ScreenSize,
     pub(super) long_edge_logical: f64,
     pub(super) resize_state: Arc<ResizeState>,
@@ -163,6 +169,8 @@ impl PhoneWindow {
             always_on_top: options.always_on_top,
             orientation,
             last_frame_landscape: false,
+            // The side seen on a real iPhone. The video does not tell it; Ctrl+Shift+R switches.
+            landscape_side: PhoneOrientation::LandscapeRight,
             frame_portrait_size: ScreenSize::new(
                 options
                     .ios_logical_size
@@ -206,6 +214,8 @@ impl PhoneWindow {
             cursor_pos: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             left_press: None,
+            edge_press: None,
+            rt_handle: rt_handle.clone(),
             hover_close: 0.0,
             hover_button: 0.0,
             pressed_button: 0.0,
@@ -266,9 +276,15 @@ impl PhoneWindow {
         self.telemetry.set_monitor_refresh_hz(refresh_hz);
     }
 
+    pub(crate) fn bring_forward(&self) {
+        self.window.set_minimized(false);
+        self.window.focus_window();
+        self.window.request_redraw();
+    }
+
     /// Moves the phone next to `other`, whose instructions it would otherwise cover.
     pub(crate) fn place_beside(&self, other: &Window) {
-        if other.is_minimized() == Some(true) {
+        if other.is_minimized() == Some(true) || other.is_visible() == Some(false) {
             return;
         }
         let (Ok(at), Some(monitor)) = (other.outer_position(), other.current_monitor()) else {
@@ -285,8 +301,7 @@ impl PhoneWindow {
         );
         let lowest = screen_at.y + screen.height as i32 - phone.height as i32;
         let y = at.y.min(lowest).max(screen_at.y);
-        self.window
-            .set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        self.window.set_outer_position(PhysicalPosition::new(x, y));
     }
 
     pub(crate) fn set_glass_frame(&mut self, is_glass: bool) {
@@ -311,8 +326,12 @@ impl PhoneWindow {
         if self.orientation == new_orient {
             return;
         }
+        // The same mouse position means another spot on the phone once it is turned.
+        self.release_touch();
         self.orientation = new_orient;
         self.sync_resize_limits();
+        // A wide landscape phone can be longer than the monitor is high.
+        self.long_edge_logical = self.long_edge_logical.min(self.max_long_edge());
         let (w, h) = PhoneFrameLayout::window_size_for_orientation(
             self.frame_portrait_size,
             self.long_edge_logical,
@@ -324,12 +343,95 @@ impl PhoneWindow {
             w,
             h
         );
-        let _ = self.window.request_inner_size(LogicalSize::new(w, h));
+        let size = LogicalSize::new(w, h);
+        let origin = self.turned_origin(size.to_physical(self.window.scale_factor()));
+        let _ = self.window.request_inner_size(size);
+        if let Some(origin) = origin {
+            self.window.set_outer_position(origin);
+        }
         self.window.request_redraw();
     }
 
+    /// Where to put the window when it changes to `size`, or `None` to leave it.
+    fn turned_origin(&self, size: PhysicalSize<u32>) -> Option<PhysicalPosition<i32>> {
+        if self.window.is_minimized() == Some(true) {
+            return None;
+        }
+        let at = self.window.outer_position().ok()?;
+        let old = self.window.outer_size();
+        let monitor = self.window.current_monitor()?;
+        let (screen_at, screen) = (monitor.position(), monitor.size());
+        Some(PhysicalPosition::new(
+            recentered(
+                (at.x, old.width as i32),
+                size.width as i32,
+                (screen_at.x, screen.width as i32),
+            ),
+            recentered(
+                (at.y, old.height as i32),
+                size.height as i32,
+                (screen_at.y, screen.height as i32),
+            ),
+        ))
+    }
+
+    /// Lifts the finger if the mouse is holding one down on the phone.
+    pub(super) fn release_touch(&mut self) {
+        if self.edge_press.take().is_some_and(|p| p.is_swiping()) {
+            let pt = self.window_to_ios_clamped(self.cursor_pos.0, self.cursor_pos.1);
+            self.input_dispatcher.send(InputCommand::TouchUp(pt));
+        }
+        if let Some(press) = self.left_press.take() {
+            if press.live_touch_active {
+                let pt = self.window_to_ios_clamped(self.cursor_pos.0, self.cursor_pos.1);
+                self.input_dispatcher.send(InputCommand::TouchUp(pt));
+            }
+        }
+    }
+
+    /// Takes a press that may become a swipe from an edge. `false` when it cannot.
+    pub(super) fn begin_edge_press(&mut self) -> bool {
+        let is_turned_by_hand = self.orientation.is_landscape() != self.last_frame_landscape;
+        if is_turned_by_hand || self.modifiers.control_key() || !self.input.supports_live_touch() {
+            return false;
+        }
+        let ios = self.options.ios_logical_size;
+        let size = PhoneFrameLayout::view_size(ios, self.orientation);
+        let per_pixel = size.0 / f64::from(self.window.inner_size().width.max(1));
+        self.edge_press = EdgePress::new(
+            self.cursor_pos,
+            self.cursor_view(),
+            size,
+            per_pixel,
+            Instant::now(),
+        );
+        if self.edge_press.is_none() {
+            return false;
+        }
+        // Without a new picture nothing else would notice that the press is held.
+        let window = Arc::clone(&self.window);
+        self.rt_handle.spawn(async move {
+            tokio::time::sleep(edge_swipe::HOLD + Duration::from_millis(5)).await;
+            window.request_redraw();
+        });
+        true
+    }
+
+    pub(super) fn cursor_view(&self) -> Point {
+        let window = self.window.inner_size();
+        self.layout.window_to_view(
+            self.cursor_pos,
+            (window.width, window.height),
+            self.options.ios_logical_size,
+            self.orientation,
+        )
+    }
+
     pub(crate) fn rotate_next(&mut self) -> PhoneOrientation {
-        let next = self.orientation.next_manual();
+        let next = self.orientation.next_manual(self.last_frame_landscape);
+        if self.last_frame_landscape {
+            self.landscape_side = next;
+        }
         self.set_orientation(next);
         next
     }
@@ -640,13 +742,11 @@ impl PhoneWindow {
             if frame_is_landscape != self.last_frame_landscape {
                 self.last_frame_landscape = frame_is_landscape;
                 self.telemetry.set_landscape(frame_is_landscape);
-                if frame_is_landscape && !self.orientation.is_landscape() {
-                    self.set_orientation(PhoneOrientation::LandscapeLeft);
-                    resized_for_orient = true;
-                } else if !frame_is_landscape && self.orientation.is_landscape() {
-                    self.set_orientation(PhoneOrientation::Portrait);
-                    resized_for_orient = true;
-                }
+                let turned = self
+                    .orientation
+                    .for_video(frame_is_landscape, self.landscape_side);
+                resized_for_orient = turned != self.orientation;
+                self.set_orientation(turned);
             }
             if aspect_changed && !resized_for_orient {
                 let (w, h) = PhoneFrameLayout::window_size_for_orientation(
@@ -774,9 +874,25 @@ fn beside(other: (i32, i32), width: i32, screen: (i32, i32), gap: i32) -> i32 {
     }
 }
 
+/// Start of a window edge of length `new` that keeps the middle of `old`, moved onto the screen.
+/// Pairs are (start, length).
+fn recentered(old: (i32, i32), new: i32, screen: (i32, i32)) -> i32 {
+    let start = old.0 + (old.1 - new) / 2;
+    start.min(screen.0 + screen.1 - new).max(screen.0)
+}
+
 #[cfg(test)]
 mod placement_tests {
-    use super::beside;
+    use super::{beside, recentered};
+
+    #[test]
+    fn a_turned_phone_keeps_its_middle_and_stays_on_screen() {
+        assert_eq!(recentered((800, 270), 560, (0, 1920)), 655);
+        // Near the right edge, near the left edge, and longer than the screen.
+        assert_eq!(recentered((1640, 270), 560, (0, 1920)), 1360);
+        assert_eq!(recentered((-1920, 270), 560, (-1920, 1920)), -1920);
+        assert_eq!(recentered((100, 270), 1200, (0, 1080)), 0);
+    }
 
     #[test]
     fn the_phone_opens_next_to_the_hub_and_on_screen() {

@@ -6,7 +6,11 @@
 #[cfg(target_os = "windows")]
 mod airplay_beacon;
 #[cfg(target_os = "windows")]
+mod ancs;
+#[cfg(target_os = "windows")]
 mod keep_awake;
+#[cfg(target_os = "windows")]
+mod notifications;
 #[cfg(target_os = "windows")]
 mod peripheral;
 pub mod reports;
@@ -14,13 +18,18 @@ pub mod reports;
 #[cfg(target_os = "windows")]
 pub use airplay_beacon::AirPlayBeacon;
 #[cfg(target_os = "windows")]
+pub use ancs::PhoneNotification;
+#[cfg(target_os = "windows")]
 pub use backend::BluetoothInputBackend;
 #[cfg(target_os = "windows")]
 pub use keep_awake::KeepAwake;
+#[cfg(target_os = "windows")]
+pub use notifications::{NotificationSink, PhoneNotifications};
 
 #[cfg(target_os = "windows")]
 mod backend {
     use super::keep_awake::KeepAwake;
+    use super::notifications::PhoneNotifications;
     use super::peripheral::HidPeripheral;
     use super::reports::{self, Contact, AXIS_MAX, LEFT_SHIFT};
     use async_trait::async_trait;
@@ -46,24 +55,32 @@ mod backend {
         telemetry: TelemetryTracker,
         vietnamese: RwLock<VietnameseInputMode>,
         keep_awake: KeepAwake,
+        notifications: PhoneNotifications,
     }
 
     impl BluetoothInputBackend {
         /// Makes the PC visible to the iPhone. `size` is the phone's portrait size in points.
         pub fn start(size: ScreenSize, telemetry: TelemetryTracker) -> Result<Self> {
             let keep_awake = KeepAwake::default();
+            let notifications = PhoneNotifications::default();
             Ok(Self {
-                peripheral: HidPeripheral::start(keep_awake.clone())?,
+                peripheral: HidPeripheral::start(keep_awake.clone(), notifications.clone())?,
                 size,
                 telemetry,
                 vietnamese: RwLock::new(VietnameseInputMode::Vni),
                 keep_awake,
+                notifications,
             })
         }
 
         /// Give it the AirPlay status to stop the iPhone from locking while it mirrors.
         pub fn keep_awake(&self) -> KeepAwake {
             self.keep_awake.clone()
+        }
+
+        /// Give it somewhere to show the iPhone's notifications; otherwise they are not read.
+        pub fn notifications(&self) -> PhoneNotifications {
+            self.notifications.clone()
         }
 
         async fn send(&self, report_id: u8, payload: Vec<u8>) -> Result<()> {

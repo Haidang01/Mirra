@@ -642,6 +642,7 @@ impl CliHubCallbacks {
                 Ok(input) => {
                     input.set_vietnamese_input_mode(config.vietnamese_input_mode);
                     keep_awake = Some(input.keep_awake());
+                    crate::toasts::show_notifications_of(&input);
                     (Arc::new(input), true)
                 }
                 Err(e) => {

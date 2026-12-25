@@ -23,6 +23,7 @@ struct VideoHeader {
     payload_len: usize,
     packet_type: u16,
     timestamp: u64,
+    screen_off: bool,
 }
 
 fn parse_header(header: &[u8; VIDEO_HEADER_LEN]) -> VideoHeader {
@@ -33,6 +34,7 @@ fn parse_header(header: &[u8; VIDEO_HEADER_LEN]) -> VideoHeader {
             header[8], header[9], header[10], header[11], header[12], header[13], header[14],
             header[15],
         ]),
+        screen_off: header[4] == 1 && header[6] & 0x40 != 0,
     }
 }
 
@@ -91,6 +93,13 @@ async fn process(
             break;
         }
         let metadata = parse_header(&header);
+        if metadata.packet_type & 0xFF != 0 || metadata.payload_len == 0 {
+            debug!(
+                payload_len = metadata.payload_len,
+                "Video control packet header {:02x?}",
+                &header[4..]
+            );
+        }
         if metadata.payload_len == 0 {
             continue;
         }
@@ -122,6 +131,7 @@ async fn process(
         session.on_video(VideoPacket {
             kind,
             timestamp: metadata.timestamp,
+            screen_off: metadata.screen_off,
             payload: payload.freeze(),
         });
     }

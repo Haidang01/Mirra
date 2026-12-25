@@ -68,6 +68,10 @@ pub struct MirraConfig {
     pub language: AppLanguage,
     /// Start the wireless connection as soon as the app opens.
     pub connect_on_start: bool,
+    /// Show the iPhone's notifications on this PC while it is connected over Bluetooth.
+    pub show_notifications: bool,
+    /// Show only which app has a notification, not its text.
+    pub hide_notification_text: bool,
     /// Show the first-time steps on the start screen. Turned off by the first success.
     pub show_guide: bool,
 }
@@ -146,6 +150,8 @@ impl Default for MirraConfig {
             file_bridge_media_view: MediaViewMode::Grid,
             language: AppLanguage::Vi,
             connect_on_start: false,
+            show_notifications: true,
+            hide_notification_text: false,
             show_guide: true,
         }
     }

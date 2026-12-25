@@ -1,5 +1,21 @@
 use sha2::{Digest, Sha512};
 
+/// Types of the NAL units in an AirPlay packet. The complete picture need not be the first one.
+pub fn nal_types(avcc: &[u8], is_hevc: bool) -> impl Iterator<Item = u8> + '_ {
+    let mut rest = avcc;
+    std::iter::from_fn(move || {
+        let (length, tail) = rest.split_first_chunk::<4>()?;
+        let (unit, tail) = tail.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+        rest = tail;
+        let first = *unit.first()?;
+        Some(if is_hevc {
+            (first >> 1) & 0x3F
+        } else {
+            first & 0x1F
+        })
+    })
+}
+
 /// Converts AirPlay AVCC/HVCC 4-byte length-prefixed NAL units (`[u32_be len][nal]...`) into
 /// standard Annex-B start-code NAL units (`00 00 00 01 [nal]...`) into a reusable output buffer.
 pub fn avcc_to_annex_b_into(avcc: &[u8], out: &mut Vec<u8>) {

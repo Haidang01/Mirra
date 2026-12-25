@@ -146,6 +146,9 @@ fn render_hub_shot(
     apply_ios_visuals(&ctx, pal);
 
     let mut cfg = MirraConfig::default();
+    if std::env::var_os("MIRRA_LANG").is_some() {
+        cfg.language = mirra_core::AppLanguage::Auto;
+    }
     cfg.ui_theme = theme;
     cfg.default_always_on_top = true;
 

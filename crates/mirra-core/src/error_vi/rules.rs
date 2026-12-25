@@ -144,8 +144,8 @@ pub(super) const ERROR_RULES: &[ErrorRule] = &[
         code: "DDI-01",
         short_title: "Lỗi Developer Disk Image (DDI)",
         short_title_en: "Developer Disk Image (DDI) error",
-        message_vi: "Chưa mount được Developer Disk Image cho phiên bản iOS này. Hãy đảm bảo PC có mạng Internet, mở khóa iPhone qua cáp USB rồi bấm Mount DDI.",
-        message_en: "Failed to mount the Developer Disk Image for this iOS version. Ensure your PC has internet access, unlock your iPhone over USB, and click Enable Connection.",
+        message_vi: "Chưa mount được Developer Disk Image cho phiên bản iOS này. Hãy đặt biến MIRRA_DDI_LOCAL_DIR tới thư mục chứa bản của bạn, mở khóa iPhone qua cáp USB rồi thử lại.",
+        message_en: "Failed to mount the Developer Disk Image for this iOS version. Set MIRRA_DDI_LOCAL_DIR to the folder with your own copy, unlock your iPhone over USB, and try again.",
         action: ErrorAction::MountDdi,
     },
     // 6. Media Foundation missing (Windows N / mfplat.dll)

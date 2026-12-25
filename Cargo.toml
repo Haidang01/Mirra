@@ -33,6 +33,7 @@ egui-winit = { version = "0.31", default-features = false, features = ["clipboar
 lucide-icons = "1.89"
 futures-util = "0.3"
 idevice = { version = "0.1", default-features = false, features = ["usbmuxd", "pair", "installation_proxy", "amfi", "mobile_image_mounter", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "xctest", "wda", "tss", "cryptexd", "core_device", "display_stream", "remote_pairing", "afc", "house_arrest", "ring"] }
+ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 mdns-sd = "0.13"
 plist = "1.7"
@@ -47,7 +48,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.11", features = ["v4"] }
 wgpu = "24.0"
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Security_Cryptography"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Security_Cryptography"] }
 winit = "0.30"
 aes = "0.8"
 ctr = "0.9"
@@ -64,6 +65,13 @@ mirra-input = { path = "crates/mirra-input" }
 mirra-video = { path = "crates/mirra-video" }
 mirra-window = { path = "crates/mirra-window" }
 mirra-tui = { path = "crates/mirra-tui" }
+
+# Full debug info made target/ grow by gigabytes. Backtraces still show file and line.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

@@ -9,6 +9,7 @@ use crate::hub::model::{
 };
 use crate::hub::surface::{HubGpuSurface, HUB_SIZE};
 use crate::hub::thumb_cache::{decode_square_thumb_rgba, read_cached_thumb, write_cached_thumb};
+use crate::hub::tray::{Tray, TrayAction, TrayState};
 use crate::hub::views::draw_ios_control_hub;
 use crate::i18n::{
     fmt_action_failed, fmt_audio_devices_found, fmt_default_dir_set, fmt_downloaded_toast,
@@ -16,7 +17,7 @@ use crate::i18n::{
     fmt_saved_screenshot, fmt_sending_files, fmt_upload_summary, strings,
 };
 use crate::ios_ui::{glass, is_transient_backend, IosPalette};
-use crate::{spawn_frame_wakeup, spawn_status_wakeup, wake_proxy, PhoneWindow};
+use crate::{pointer, spawn_frame_wakeup, spawn_status_wakeup, wake_proxy, PhoneWindow};
 use mirra_core::config::UiThemeMode;
 use mirra_core::{
     default_file_bridge_export_dir, MediaItem, MirraConfig, MirraError, Result, SessionState,
@@ -92,6 +93,7 @@ pub fn run_control_hub_app(
         rt_handle,
         proxy,
         hub: None,
+        tray: None,
         phone: None,
         tab: HubTab::Home,
         mini_mode: false,
@@ -141,6 +143,8 @@ struct ControlHubApp {
     rt_handle: Handle,
     proxy: EventLoopProxy<HubEvent>,
     hub: Option<HubGpuSurface>,
+    /// `None` when Windows refused it. The main window is then never hidden.
+    tray: Option<Tray>,
     phone: Option<PhoneWindow>,
     tab: HubTab,
     mini_mode: bool,
@@ -215,12 +219,81 @@ impl ControlHubApp {
             return;
         }
         self.was_complete = true;
-        if self.config.show_guide {
+        let is_first_time = self.config.show_guide;
+        if is_first_time {
             self.config.show_guide = false;
             self.save_quietly();
         }
-        if let Some(hub) = self.hub.as_ref().filter(|_| self.tab == HubTab::Home) {
-            hub.window.set_minimized(true);
+        if self.tab == HubTab::Home {
+            self.hide_hub();
+            if let Some(tray) = self.tray.as_ref().filter(|_| is_first_time) {
+                tray.show_hint();
+            }
+        }
+    }
+
+    fn hide_hub(&self) {
+        match (&self.hub, &self.tray) {
+            (Some(hub), Some(_)) => hub.hide(),
+            (Some(hub), None) => hub.window.set_minimized(true),
+            (None, _) => {}
+        }
+    }
+
+    fn show_hub(&self) {
+        if let Some(hub) = &self.hub {
+            hub.bring_forward();
+        }
+    }
+
+    /// Closing the main window leaves the iPhone on the screen. Without one, Mirra ends.
+    fn close_hub(&mut self, event_loop: &ActiveEventLoop) {
+        if self.phone.is_some() {
+            self.hide_hub();
+        } else {
+            self.quit(event_loop);
+        }
+    }
+
+    fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(phone) = self.phone.take() {
+            phone.shutdown();
+        }
+        event_loop.exit();
+    }
+
+    fn tray_state(&self) -> TrayState {
+        TrayState {
+            language: self.config.language.resolve(),
+            phone_is_open: self.phone.is_some(),
+        }
+    }
+
+    fn use_tray(&mut self, event_loop: &ActiveEventLoop, action: TrayAction) {
+        match action {
+            TrayAction::Open => self.show_hub(),
+            TrayAction::Settings => {
+                if self.mini_mode {
+                    self.mini_mode = false;
+                    self.sync_window_size();
+                }
+                self.open_tab(HubTab::Settings);
+                self.show_hub();
+            }
+            TrayAction::ShowPhone => {
+                if let Some(phone) = &self.phone {
+                    phone.bring_forward();
+                }
+            }
+            TrayAction::Connect => {
+                self.open_tab(HubTab::Home);
+                self.show_hub();
+                if self.phone.is_none() && self.busy_label.is_none() {
+                    self.trigger_mirror(HubMirrorRequest::AirPlay);
+                }
+            }
+            TrayAction::Disconnect => self.apply_intents(event_loop, vec![UiIntent::StopMirror]),
+            TrayAction::Quit => self.quit(event_loop),
         }
     }
 
@@ -904,10 +977,7 @@ impl ControlHubApp {
                     }
                 }
                 UiIntent::CloseApp => {
-                    if let Some(phone) = self.phone.take() {
-                        phone.shutdown();
-                    }
-                    event_loop.exit();
+                    self.close_hub(event_loop);
                     return;
                 }
                 UiIntent::RescanDevices => self.trigger_scan(),
@@ -1181,7 +1251,11 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     phone.request_redraw();
                 }
             }
+            HubEvent::Tray(action) => self.use_tray(event_loop, action),
             HubEvent::HubRepaint => {
+                if let Some(tray) = &self.tray {
+                    tray.set_state(self.tray_state());
+                }
                 // Auto-rescan device list once a settled transport switch completes (e.g. USB <-> Wi-Fi).
                 // Skip scanning during transient Reconnecting/Switching states so Control Hub does not
                 // open a competing mDNS ServiceDaemon on UDP 5353 while hotswap is discovering Wi-Fi.
@@ -1243,7 +1317,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     // Skip Hub redraws completely while minimized so hidden UI never steals GPU/CPU
                     // cycles from the floating PhoneWindow; when steady streaming with no spinner or
                     // toast transition, refresh Dynamic Island at ~900ms cadence instead of 450ms.
-                    let minimized = hub.window.is_minimized().unwrap_or(false);
+                    let minimized = !hub.is_showing();
                     let high_priority_ui = expired
                         || self.scanning
                         || self.busy_label.is_some()
@@ -1266,7 +1340,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
             }
             HubEvent::HubAnimTick => {
                 if let Some(hub) = &self.hub {
-                    if !hub.window.is_minimized().unwrap_or(false) {
+                    if hub.is_showing() {
                         hub.window.request_redraw();
                     }
                 }
@@ -1594,6 +1668,12 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
         match HubGpuSurface::create(event_loop, look(&self.config)) {
             Ok(hub) => {
                 self.hub = Some(hub);
+                let proxy = self.proxy.clone();
+                self.tray = Tray::new(self.tray_state(), move |action| {
+                    let _ = proxy.send_event(HubEvent::Tray(action));
+                })
+                .inspect_err(|e| warn!("{e}"))
+                .ok();
                 if self.config.connect_on_start {
                     self.trigger_mirror(HubMirrorRequest::AirPlay);
                 }
@@ -1654,10 +1734,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                         self.mini_mode = false;
                     }
                     self.sync_window_size();
-                    if let Some(hub) = &self.hub {
-                        hub.window.set_minimized(false);
-                        hub.window.request_redraw();
-                    }
+                    self.show_hub();
                 }
                 return;
             }
@@ -1671,10 +1748,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
 
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(phone) = self.phone.take() {
-                    phone.shutdown();
-                }
-                event_loop.exit();
+                self.close_hub(event_loop);
                 return;
             }
             WindowEvent::Resized(new_size) => {
@@ -1841,6 +1915,18 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                 return;
             }
             other => {
+                if let (
+                    Some(position),
+                    WindowEvent::MouseInput { device_id, .. }
+                    | WindowEvent::MouseWheel { device_id, .. },
+                ) = (pointer::event_position(&hub.window, &other), &other)
+                {
+                    let moved = WindowEvent::CursorMoved {
+                        device_id: *device_id,
+                        position: position.into(),
+                    };
+                    let _ = hub.egui_state.on_window_event(hub.window.as_ref(), &moved);
+                }
                 let resp = hub.egui_state.on_window_event(hub.window.as_ref(), &other);
                 if resp.repaint {
                     hub.window.request_redraw();

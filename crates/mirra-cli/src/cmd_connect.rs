@@ -205,6 +205,7 @@ pub(crate) fn run_device_mirror(
             let input = BluetoothInputBackend::start(logical_size, telemetry.clone())?;
             input.set_vietnamese_input_mode(config.vietnamese_input_mode);
             keep_awake = Some(input.keep_awake());
+            crate::toasts::show_notifications_of(&input);
             Arc::new(input)
         } else if let Some(ref wda_url) = wda_url_override {
             let wda = Arc::new(WdaInputBackend::new(wda_url, telemetry.clone())?);

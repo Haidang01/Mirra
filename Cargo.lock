@@ -2649,6 +2649,7 @@ dependencies = [
  "mirra-tui",
  "mirra-video",
  "mirra-window",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",
@@ -2708,7 +2709,6 @@ dependencies = [
  "mdns-sd 0.13.11",
  "mirra-core",
  "plist",
- "reqwest",
  "serde",
  "serde_json",
  "tokio",
@@ -2756,6 +2756,7 @@ dependencies = [
 name = "mirra-window"
 version = "0.0.1"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "chrono",
  "egui",

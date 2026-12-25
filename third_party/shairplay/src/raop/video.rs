@@ -28,6 +28,9 @@ pub struct VideoPacket {
     pub kind: PacketKind,
     /// Presentation timestamp (NTP-based, in stream time units).
     pub timestamp: u64,
+    /// The phone turned its screen off and sends no picture until it is on again. Only set on
+    /// decoder configurations.
+    pub screen_off: bool,
     /// Packet payload (raw NAL units for Payload, config bytes for AvcC/HvcC).
     pub payload: Bytes,
 }

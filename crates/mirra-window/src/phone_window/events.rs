@@ -1,6 +1,8 @@
 use super::{PhoneWindow, PressState};
+use crate::edge_swipe::{self, Move, Release};
 use crate::input_dispatch::InputCommand;
-use crate::layout::{ChassisHit, PhoneOrientation};
+use crate::layout::{ChassisHit, PhoneFrameLayout, PhoneOrientation};
+use crate::pointer;
 use mirra_core::config::RightClickAction;
 use mirra_core::{ClockAnchor, HardwareButton, KeyAction, Point, RenderOutcome, ScreenSize};
 use mirra_input::DesktopClipboard;
@@ -24,6 +26,9 @@ impl PhoneWindow {
     /// Handles a `WindowEvent` directed at this phone window.
     /// Returns `true` if the user requested closing this phone window.
     pub(crate) fn handle_event(&mut self, event: WindowEvent) -> bool {
+        if let Some(position) = pointer::event_position(&self.window, &event) {
+            self.cursor_pos = position;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.shutdown();
@@ -43,12 +48,7 @@ impl PhoneWindow {
             }
             WindowEvent::Focused(false) => {
                 // Release any active press when window loses focus so iPhone touch never sticks
-                if let Some(press) = self.left_press.take() {
-                    if press.live_touch_active {
-                        let pt = self.window_to_ios_clamped(self.cursor_pos.0, self.cursor_pos.1);
-                        self.input_dispatcher.send(InputCommand::TouchUp(pt));
-                    }
-                }
+                self.release_touch();
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
@@ -93,6 +93,7 @@ impl PhoneWindow {
                     self.window.request_redraw();
                 }
 
+                self.move_edge_press();
                 if let Some(press) = self.left_press.as_mut() {
                     if press.live_touch_active
                         && press.last_move_sent.elapsed() >= Duration::from_millis(8)
@@ -145,29 +146,16 @@ impl PhoneWindow {
                             self.press_hardware_button(HardwareButton::Lock);
                         }
                         ChassisHit::BezelDrag => {
-                            let _ = self.window.drag_window();
+                            if !self.begin_edge_press() {
+                                let _ = self.window.drag_window();
+                            }
                         }
                         ChassisHit::Screen(_, _) => {
-                            if let Some(ios_pt) =
-                                self.window_to_ios(self.cursor_pos.0, self.cursor_pos.1)
-                            {
-                                let ctrl_held = self.modifiers.control_key();
-                                let live_touch_active =
-                                    self.input.supports_live_touch() && !ctrl_held;
-
-                                if live_touch_active {
-                                    self.telemetry.record_pointer_input();
-                                    self.input_dispatcher.send(InputCommand::TouchDown(ios_pt));
-                                }
-
-                                self.left_press = Some(PressState {
-                                    win_start: self.cursor_pos,
-                                    ios_start: ios_pt,
-                                    started_at: Instant::now(),
-                                    last_move_sent: Instant::now(),
-                                    ctrl_held,
-                                    live_touch_active,
-                                });
+                            let airplay = self.options.airplay.as_ref();
+                            if airplay.is_some_and(|a| a.is_screen_off()) {
+                                self.press_hardware_button(HardwareButton::Home);
+                            } else if !self.begin_edge_press() {
+                                self.begin_touch(self.cursor_pos);
                             }
                         }
                         ChassisHit::Outside => {}
@@ -178,6 +166,7 @@ impl PhoneWindow {
                         self.pressed_button = 0.0;
                         self.window.request_redraw();
                     }
+                    self.end_edge_press();
                     if let Some(press) = self.left_press.take() {
                         let end_pt =
                             self.window_to_ios_clamped(self.cursor_pos.0, self.cursor_pos.1);
@@ -211,12 +200,23 @@ impl PhoneWindow {
                     }
                 }
                 (MouseButton::Right, ElementState::Pressed) => {
-                    let h = self.options.ios_logical_size.height as f64;
                     match self.options.right_click_action {
                         RightClickAction::EdgeSwipeBack => {
+                            // Starts at the left edge of what the phone shows, which is another
+                            // edge of the phone itself in landscape.
+                            let size = self.options.ios_logical_size;
+                            let (shown, height) = if self.last_frame_landscape {
+                                (self.orientation, size.width.min(size.height))
+                            } else {
+                                (PhoneOrientation::Portrait, size.width.max(size.height))
+                            };
+                            let at = |x| {
+                                let view = Point::new(x, height as f64 * 0.5);
+                                PhoneFrameLayout::view_to_ios(view, size, shown)
+                            };
                             self.input_dispatcher.send(InputCommand::Drag {
-                                from: Point::new(4.0, h * 0.5),
-                                to: Point::new(180.0, h * 0.5),
+                                from: at(4.0),
+                                to: at(180.0),
                                 duration_ms: 140,
                             });
                         }
@@ -439,6 +439,13 @@ impl PhoneWindow {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self
+                    .edge_press
+                    .as_ref()
+                    .is_some_and(|p| p.is_held(Instant::now()))
+                {
+                    self.end_edge_wait();
+                }
                 self.poll_latest_frame();
                 self.refresh_title();
 
@@ -521,5 +528,92 @@ impl PhoneWindow {
             _ => {}
         }
         false
+    }
+}
+
+/// Touching with the left mouse button.
+impl PhoneWindow {
+    /// Puts the finger down where the window was clicked.
+    fn begin_touch(&mut self, at: (f64, f64)) {
+        let Some(ios_pt) = self.window_to_ios(at.0, at.1) else {
+            return;
+        };
+        let ctrl_held = self.modifiers.control_key();
+        let live_touch_active = self.input.supports_live_touch() && !ctrl_held;
+        if live_touch_active {
+            self.telemetry.record_pointer_input();
+            self.input_dispatcher.send(InputCommand::TouchDown(ios_pt));
+        }
+        self.left_press = Some(PressState {
+            win_start: at,
+            ios_start: ios_pt,
+            started_at: Instant::now(),
+            last_move_sent: Instant::now(),
+            ctrl_held,
+            live_touch_active,
+        });
+    }
+
+    fn view_to_ios(&self, view: Point) -> Point {
+        PhoneFrameLayout::view_to_ios(view, self.options.ios_logical_size, self.orientation)
+    }
+
+    fn move_edge_press(&mut self) {
+        let to = self.cursor_view();
+        let Some(press) = self.edge_press.as_mut() else {
+            return;
+        };
+        match press.moved(to, Instant::now()) {
+            Move::Wait => {}
+            Move::Begin { from, to } => {
+                self.telemetry.record_pointer_input();
+                let (from, to) = (self.view_to_ios(from), self.view_to_ios(to));
+                self.input_dispatcher.send(InputCommand::TouchDown(from));
+                self.input_dispatcher.send(InputCommand::TouchMove(to));
+            }
+            // The dispatcher drops moves that a newer one replaced.
+            Move::Continue(to) => {
+                let to = self.view_to_ios(to);
+                self.input_dispatcher.send(InputCommand::TouchMove(to));
+            }
+            Move::NotASwipe => self.end_edge_wait(),
+        }
+    }
+
+    /// The press was no swipe from an edge: do what it normally does.
+    fn end_edge_wait(&mut self) {
+        let Some(press) = self.edge_press.take() else {
+            return;
+        };
+        if press.is_on_frame() {
+            let _ = self.window.drag_window();
+        } else {
+            self.begin_touch(press.clicked_at);
+        }
+    }
+
+    fn end_edge_press(&mut self) {
+        let at = self.cursor_view();
+        let Some(press) = self.edge_press.take() else {
+            return;
+        };
+        match press.released(at, Instant::now()) {
+            Release::Tap if press.is_on_frame() => {}
+            // The release that follows lifts the finger.
+            Release::Tap => self.begin_touch(press.clicked_at),
+            Release::Lift(at) => {
+                let at = self.view_to_ios(at);
+                self.input_dispatcher.send(InputCommand::TouchUp(at));
+            }
+            Release::Finish { from, to } => {
+                let (from, to) = (self.view_to_ios(from), self.view_to_ios(to));
+                self.input_dispatcher.send(InputCommand::Drag {
+                    from,
+                    to,
+                    duration_ms: edge_swipe::FINISH_MS,
+                });
+                self.input_dispatcher.send(InputCommand::TouchUp(to));
+            }
+        }
     }
 }

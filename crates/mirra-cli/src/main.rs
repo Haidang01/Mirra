@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "windows")]
+mod app_looks;
 mod cmd_connect;
 mod cmd_probe;
 mod cmd_setup;
@@ -10,6 +12,7 @@ mod session_plan;
 mod session_recovery;
 #[cfg(target_os = "windows")]
 mod single_instance;
+mod toasts;
 
 use crate::cmd_connect::{run_airplay, run_bluetooth_check, run_demo_session, run_device_mirror};
 use crate::cmd_probe::{
@@ -137,7 +140,7 @@ enum Commands {
         json: bool,
     },
 
-    /// Download, sign via Apple TSS, and mount the Developer Disk Image (Personalized / Cryptex1)
+    /// Mount your own copy of the Developer Disk Image (set MIRRA_DDI_LOCAL_DIR to its folder)
     DdiMount,
 
     /// One-time USB-assisted Wireless RemotePairing so you can unplug USB and mirror/control over Wi-Fi (Zero-WDA)

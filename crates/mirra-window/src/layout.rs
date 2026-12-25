@@ -26,12 +26,24 @@ impl PhoneOrientation {
         }
     }
 
-    /// Cycles Portrait -> LandscapeLeft -> LandscapeRight -> Portrait.
-    pub fn next_manual(self) -> Self {
+    /// Next orientation when the user turns the phone by hand. A landscape video only switches
+    /// between the two landscape sides, because an upright frame would squash it.
+    pub fn next_manual(self, video_is_landscape: bool) -> Self {
         match self {
+            Self::LandscapeRight if video_is_landscape => Self::LandscapeLeft,
             Self::Portrait => Self::LandscapeLeft,
             Self::LandscapeLeft => Self::LandscapeRight,
             Self::LandscapeRight => Self::Portrait,
+        }
+    }
+
+    /// Orientation to use when the video turns. The video does not tell which way the phone was
+    /// turned, so `landscape_side` is the side the user chose last.
+    pub fn for_video(self, video_is_landscape: bool, landscape_side: Self) -> Self {
+        match (video_is_landscape, self.is_landscape()) {
+            (true, false) => landscape_side,
+            (false, true) => Self::Portrait,
+            _ => self,
         }
     }
 
@@ -187,6 +199,51 @@ impl PhoneFrameLayout {
         let short_w = ios_size.width.min(ios_size.height) as f64;
         let long_h = ios_size.width.max(ios_size.height) as f64;
         Point::new(sx * short_w, sy * long_h)
+    }
+
+    /// Maps a point given in iOS points from the top left of the upright picture, as the user sees
+    /// it, to iOS portrait hardware coordinates.
+    pub fn view_to_ios(view: Point, ios_size: ScreenSize, orientation: PhoneOrientation) -> Point {
+        let short = ios_size.width.min(ios_size.height).max(1) as f64;
+        let long = ios_size.width.max(ios_size.height).max(1) as f64;
+        let (x, y) = (view.x, view.y);
+        match orientation {
+            PhoneOrientation::Portrait => Point::new(x, y),
+            PhoneOrientation::LandscapeLeft => Point::new(short - y, x),
+            PhoneOrientation::LandscapeRight => Point::new(y, long - x),
+        }
+    }
+
+    /// Maps a window pixel to iOS points from the top left of the picture, as the user sees it.
+    /// Points on the frame lie outside `0..size`.
+    pub fn window_to_view(
+        &self,
+        (wx, wy): (f64, f64),
+        (win_w, win_h): (u32, u32),
+        ios_size: ScreenSize,
+        orientation: PhoneOrientation,
+    ) -> Point {
+        let (width, height) = Self::view_size(ios_size, orientation);
+        let (left, top) = if orientation.is_landscape() {
+            (self.screen_y0 as f64, self.screen_x0 as f64)
+        } else {
+            (self.screen_x0 as f64, self.screen_y0 as f64)
+        };
+        let along = |at: f64, window: u32, margin: f64, size: f64| {
+            (at / window.max(1) as f64 - margin) / (1.0 - 2.0 * margin) * size
+        };
+        Point::new(along(wx, win_w, left, width), along(wy, win_h, top, height))
+    }
+
+    /// Width and height of the picture in iOS points, as the user sees it.
+    pub fn view_size(ios_size: ScreenSize, orientation: PhoneOrientation) -> (f64, f64) {
+        let short = ios_size.width.min(ios_size.height).max(1) as f64;
+        let long = ios_size.width.max(ios_size.height).max(1) as f64;
+        if orientation.is_landscape() {
+            (long, short)
+        } else {
+            (short, long)
+        }
     }
 
     /// Classifies a click at window pixel `(wx, wy)` into OLED Screen, Side Hardware Buttons,
@@ -418,5 +475,71 @@ mod tests {
             .unwrap();
         assert!((center.x - 196.5).abs() < 1.0);
         assert!((center.y - 426.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn landscape_sides_send_opposite_touches() {
+        let layout = PhoneFrameLayout::new();
+        let ios = ScreenSize::new(400, 800);
+        let at = |orientation| {
+            layout
+                .window_to_ios(80.0, 100.0, 800, 400, ios, orientation)
+                .unwrap()
+        };
+        let left = at(PhoneOrientation::LandscapeLeft);
+        let right = at(PhoneOrientation::LandscapeRight);
+        // Near the left end of the window: the top of the phone, or its bottom.
+        assert!(left.x > 300.0 && left.y < 60.0, "{left:?}");
+        assert!(right.x < 100.0 && right.y > 740.0, "{right:?}");
+        assert!((left.x + right.x - 400.0).abs() < 0.1);
+        assert!((left.y + right.y - 800.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn view_points_agree_with_window_points() {
+        let layout = PhoneFrameLayout::new();
+        let ios = ScreenSize::new(400, 800);
+        for (orientation, win_w, win_h, view_w, view_h) in [
+            (PhoneOrientation::Portrait, 400, 800, 400.0, 800.0),
+            (PhoneOrientation::LandscapeLeft, 800, 400, 800.0, 400.0),
+            (PhoneOrientation::LandscapeRight, 800, 400, 800.0, 400.0),
+        ] {
+            let (left, top) = if orientation.is_landscape() {
+                (layout.screen_y0, layout.screen_x0)
+            } else {
+                (layout.screen_x0, layout.screen_y0)
+            };
+            // A quarter from the left and a third from the top of the screen.
+            let wx = (left + (1.0 - 2.0 * left) * 0.25) as f64 * win_w as f64;
+            let wy = (top + (1.0 - 2.0 * top) / 3.0) as f64 * win_h as f64;
+            let touched = layout.window_to_ios_clamped(wx, wy, win_w, win_h, ios, orientation);
+            let view = Point::new(view_w * 0.25, view_h / 3.0);
+            let mapped = PhoneFrameLayout::view_to_ios(view, ios, orientation);
+            let back = layout.window_to_view((wx, wy), (win_w, win_h), ios, orientation);
+            assert!((back.x - view.x).abs() < 0.1, "{orientation:?}");
+            assert!((back.y - view.y).abs() < 0.1, "{orientation:?}");
+            assert!((touched.x - mapped.x).abs() < 0.1, "{orientation:?}");
+            assert!((touched.y - mapped.y).abs() < 0.1, "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn turning_by_hand_never_squashes_a_landscape_video() {
+        use PhoneOrientation::{LandscapeLeft, LandscapeRight, Portrait};
+        assert_eq!(LandscapeLeft.next_manual(true), LandscapeRight);
+        assert_eq!(LandscapeRight.next_manual(true), LandscapeLeft);
+        assert_eq!(Portrait.next_manual(false), LandscapeLeft);
+        assert_eq!(LandscapeLeft.next_manual(false), LandscapeRight);
+        assert_eq!(LandscapeRight.next_manual(false), Portrait);
+    }
+
+    #[test]
+    fn the_frame_follows_the_video_and_keeps_the_chosen_side() {
+        use PhoneOrientation::{LandscapeLeft, LandscapeRight, Portrait};
+        assert_eq!(Portrait.for_video(true, LandscapeRight), LandscapeRight);
+        assert_eq!(LandscapeRight.for_video(false, LandscapeRight), Portrait);
+        // Already turned by hand before the video turned.
+        assert_eq!(LandscapeLeft.for_video(true, LandscapeRight), LandscapeLeft);
+        assert_eq!(Portrait.for_video(false, LandscapeRight), Portrait);
     }
 }

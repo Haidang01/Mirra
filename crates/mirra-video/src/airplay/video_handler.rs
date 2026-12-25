@@ -2,7 +2,9 @@
 use super::airplay_aac_eld_asc;
 #[cfg(test)]
 use super::bitstream::{avcc_to_annex_b, derive_mirror_aes_key_iv};
-use super::bitstream::{avcc_to_annex_b_into, parse_avcc_sps_pps, parse_hvcc_vps_sps_pps};
+use super::bitstream::{
+    avcc_to_annex_b_into, nal_types, parse_avcc_sps_pps, parse_hvcc_vps_sps_pps,
+};
 use super::h264_sps::with_display_order_promise;
 use crate::hevc::HevcDecoder;
 use crate::wmf::{WmfCodec, WmfDecoderOptions, WmfVideoDecoder};
@@ -17,6 +19,11 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
+
+/// Packets that can wait for the decoder: about ten seconds. The iPhone only sends a complete
+/// picture when it starts, so a dropped packet cannot be repaired later. When its screen turns on,
+/// many packets arrive at once.
+const QUEUE: usize = 600;
 
 enum DecodeMsg {
     AvcC(Bytes),
@@ -39,7 +46,7 @@ impl VideoHandler for MirraAirPlayVideoHandler {
         if let Err(e) = crate::background_speed::keep_full_speed() {
             debug!("Windows may slow Mirra down in the background: {e}");
         }
-        let (tx, rx) = mpsc::sync_channel::<DecodeMsg>(24);
+        let (tx, rx) = mpsc::sync_channel::<DecodeMsg>(QUEUE);
         let frame_tx = self.frame_tx.clone();
         let telemetry = self.telemetry.clone();
         let overflow_flag = Arc::new(AtomicBool::new(false));
@@ -53,7 +60,10 @@ impl VideoHandler for MirraAirPlayVideoHandler {
             .ok();
 
         let session = self.sessions.fetch_add(1, Ordering::AcqRel) + 1;
-        self.status.send_modify(|s| s.link = AirPlayLink::Live);
+        self.status.send_modify(|s| {
+            s.link = AirPlayLink::Live;
+            s.screen_off = false;
+        });
         Box::new(MirraAirPlayVideoSession {
             tx,
             overflow_flag,
@@ -77,13 +87,35 @@ impl Drop for MirraAirPlayVideoSession {
     fn drop(&mut self) {
         // The phone may already have come back with a newer session.
         if self.sessions.load(Ordering::Acquire) == self.session {
-            self.status.send_modify(|s| s.link = AirPlayLink::Lost);
+            self.status.send_modify(|s| {
+                s.link = AirPlayLink::Lost;
+                s.screen_off = false;
+            });
+        }
+    }
+}
+
+impl MirraAirPlayVideoSession {
+    fn show_screen_off(&self, screen_off: bool) {
+        if self.sessions.load(Ordering::Acquire) != self.session {
+            return;
+        }
+        let changed = self.status.send_if_modified(|s| {
+            let changed = s.screen_off != screen_off;
+            s.screen_off = screen_off;
+            changed
+        });
+        if changed {
+            info!("iPhone screen is {}", if screen_off { "off" } else { "on" });
         }
     }
 }
 
 impl VideoSession for MirraAirPlayVideoSession {
     fn on_video(&mut self, packet: VideoPacket) {
+        if !matches!(packet.kind, PacketKind::Plist | PacketKind::Other(_)) {
+            self.show_screen_off(packet.screen_off);
+        }
         let msg = match packet.kind {
             PacketKind::AvcC => DecodeMsg::AvcC(packet.payload),
             PacketKind::HvcC => DecodeMsg::HvcC(packet.payload),
@@ -95,7 +127,7 @@ impl VideoSession for MirraAirPlayVideoSession {
         };
         if let Err(mpsc::TrySendError::Full(_)) = self.tx.try_send(msg) {
             self.overflow_flag.store(true, Ordering::Release);
-            debug!("AirPlay decode queue full; dropping frame and gating until next IDR");
+            debug!("AirPlay decode queue full; dropping a frame");
         }
     }
 
@@ -107,6 +139,46 @@ impl VideoSession for MirraAirPlayVideoSession {
 enum ActiveDecoder {
     H264(WmfVideoDecoder),
     Hevc(HevcDecoder),
+}
+
+impl ActiveDecoder {
+    fn open(setup: &Setup, pts_100ns: i64) -> Result<Self, String> {
+        let mut decoder = if setup.is_hevc {
+            let (decoder, _) = HevcDecoder::open(1170, 2532, true).map_err(|e| {
+                let code = e.reason_code();
+                format!("[CAPABILITY:{code}] AirPlay HEVC decoder init failed: {e}")
+            })?;
+            Self::Hevc(decoder)
+        } else {
+            let options = WmfDecoderOptions {
+                enable_d3d11_dxva: true,
+                enable_buffer_pool: true,
+                preserve_gpu_stride: true,
+            };
+            let (decoder, _) =
+                WmfVideoDecoder::new_codec_with_options(WmfCodec::H264, 1170, 2532, options)
+                    .map_err(|e| {
+                        let code = e.reason_code();
+                        format!("[CAPABILITY:{code}] AirPlay H.264 decoder init failed: {e}")
+                    })?;
+            Self::H264(decoder)
+        };
+        if !setup.param_sets.is_empty() {
+            match &mut decoder {
+                Self::H264(d) => drop(d.decode_annex_b(&setup.param_sets, pts_100ns)),
+                Self::Hevc(d) => drop(d.decode_annex_b(&setup.param_sets, pts_100ns)),
+            }
+        }
+        Ok(decoder)
+    }
+}
+
+/// What the iPhone says about the video that follows.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Setup {
+    is_hevc: bool,
+    /// Annex-B.
+    param_sets: Vec<u8>,
 }
 
 /// Logs how evenly frames arrive, compared with the times the phone put on them. The two clocks
@@ -146,10 +218,13 @@ fn run_airplay_decoder_loop(
 ) {
     crate::coredevice::boost_decode_thread_priority();
     let mut decoder: Option<ActiveDecoder> = None;
-    let mut param_sets: Vec<u8> = Vec::new();
+    // What the iPhone said last, and what `decoder` was made for.
+    let mut setup: Option<Setup> = None;
+    let mut decoder_setup: Option<Setup> = None;
     let mut annex_b_buf: Vec<u8> = Vec::with_capacity(128 * 1024);
     let mut idr_buf: Vec<u8> = Vec::with_capacity(128 * 1024);
-    let mut awaiting_idr = false;
+    // Payloads since the last configuration.
+    let mut since_config = 0u32;
     let mut seq = 0u64;
     let started = Instant::now();
     let mut logged_first = false;
@@ -165,83 +240,57 @@ fn run_airplay_decoder_loop(
     while let Ok(msg) = rx.recv() {
         match msg {
             DecodeMsg::AvcC(cfg) => {
-                let sps_pps = parse_avcc_sps_pps(&cfg);
-                let sps_pps = with_display_order_promise(&sps_pps);
+                since_config = 0;
+                let param_sets = with_display_order_promise(&parse_avcc_sps_pps(&cfg));
                 info!(
                     "AirPlay received H.264 AvcC config ({} bytes -> {} bytes Annex-B)",
                     cfg.len(),
-                    sps_pps.len()
+                    param_sets.len()
                 );
-                if !sps_pps.is_empty() {
-                    param_sets = sps_pps;
-                }
-                match WmfVideoDecoder::new_codec_with_options(
-                    WmfCodec::H264,
-                    1170,
-                    2532,
-                    WmfDecoderOptions {
-                        enable_d3d11_dxva: true,
-                        enable_buffer_pool: true,
-                        preserve_gpu_stride: true,
-                    },
-                ) {
-                    Ok((mut d, _)) => {
-                        let pts_100ns = (started.elapsed().as_nanos() / 100) as i64;
-                        if !param_sets.is_empty() {
-                            let _ = d.decode_annex_b(&param_sets, pts_100ns);
-                        }
-                        decoder = Some(ActiveDecoder::H264(d));
-                    }
-                    Err(e) => {
-                        let msg = format!(
-                            "[CAPABILITY:{}] AirPlay H.264 decoder init failed: {e}",
-                            e.reason_code()
-                        );
-                        warn!("{msg}");
-                        if let Some(tel) = &telemetry {
-                            tel.record_error(msg);
-                            tel.set_state(SessionState::Error);
-                        }
-                    }
-                }
+                setup = Some(Setup {
+                    is_hevc: false,
+                    param_sets,
+                });
             }
             DecodeMsg::HvcC(cfg) => {
-                let vps_sps_pps = parse_hvcc_vps_sps_pps(&cfg);
+                since_config = 0;
+                let param_sets = parse_hvcc_vps_sps_pps(&cfg);
                 info!(
                     "AirPlay received HEVC HvcC config ({} bytes -> {} bytes Annex-B)",
                     cfg.len(),
-                    vps_sps_pps.len()
+                    param_sets.len()
                 );
-                if !vps_sps_pps.is_empty() {
-                    param_sets = vps_sps_pps;
-                }
-                match HevcDecoder::open(1170, 2532, true) {
-                    Ok((mut d, _)) => {
-                        let pts_100ns = (started.elapsed().as_nanos() / 100) as i64;
-                        if !param_sets.is_empty() {
-                            let _ = d.decode_annex_b(&param_sets, pts_100ns);
-                        }
-                        decoder = Some(ActiveDecoder::Hevc(d));
-                    }
-                    Err(e) => {
-                        let msg = format!(
-                            "[CAPABILITY:{}] AirPlay HEVC decoder init failed: {e}",
-                            e.reason_code()
-                        );
-                        warn!("{msg}");
-                        if let Some(tel) = &telemetry {
-                            tel.record_error(msg);
-                            tel.set_state(SessionState::Error);
-                        }
-                    }
-                }
+                setup = Some(Setup {
+                    is_hevc: true,
+                    param_sets,
+                });
             }
             DecodeMsg::Payload { raw, timestamp } => {
-                // Only decode once codec config (AvcC/HvcC) has established the active decoder
-                let Some(active) = decoder.as_mut() else {
+                let Some(current) = &setup else {
                     debug!("AirPlay payload received before AvcC/HvcC codec config; waiting for parameter sets");
                     continue;
                 };
+                // The iPhone repeats its configuration when its screen goes off and on, and then
+                // goes on with changes to the last picture. Only the old decoder has that.
+                if decoder_setup.as_ref() != Some(current) {
+                    let pts_100ns = (started.elapsed().as_nanos() / 100) as i64;
+                    decoder = match ActiveDecoder::open(current, pts_100ns) {
+                        Ok(decoder) => Some(decoder),
+                        Err(msg) => {
+                            warn!("{msg}");
+                            if let Some(tel) = &telemetry {
+                                tel.record_error(msg);
+                                tel.set_state(SessionState::Error);
+                            }
+                            None
+                        }
+                    };
+                    decoder_setup = Some(current.clone());
+                }
+                let Some(active) = decoder.as_mut() else {
+                    continue;
+                };
+                let param_sets = &current.param_sets;
 
                 avcc_to_annex_b_into(&raw, &mut annex_b_buf);
                 if annex_b_buf.is_empty() {
@@ -249,40 +298,33 @@ fn run_airplay_decoder_loop(
                 }
 
                 // Prepend SPS/PPS before IDR keyframes so WMF always locks cleanly
-                let is_idr = match active {
-                    ActiveDecoder::H264(_) => {
-                        annex_b_buf.get(4).map(|b| (b & 0x1F) == 5).unwrap_or(false)
-                    }
-                    ActiveDecoder::Hevc(_) => annex_b_buf
-                        .get(4)
-                        .map(|b| {
-                            let t = (b >> 1) & 0x3F;
-                            t == 19 || t == 20 || t == 21
-                        })
-                        .unwrap_or(false),
-                };
-
-                if overflow_flag.swap(false, Ordering::AcqRel) {
-                    awaiting_idr = true;
-                    match active {
-                        ActiveDecoder::H264(d) => d.flush(),
-                        ActiveDecoder::Hevc(d) => d.flush(),
-                    }
+                let is_hevc = current.is_hevc;
+                let is_idr = nal_types(&raw, is_hevc).any(|t| match is_hevc {
+                    true => (19..=21).contains(&t),
+                    false => t == 5,
+                });
+                since_config += 1;
+                if since_config <= 5 {
+                    debug!(
+                        "AirPlay packet {since_config} after the configuration: {} bytes, NAL types {:?}",
+                        raw.len(),
+                        nal_types(&raw, is_hevc).collect::<Vec<_>>()
+                    );
                 }
-                if awaiting_idr {
-                    if !is_idr {
-                        if let Some(tel) = &telemetry {
-                            tel.record_compressed_drop();
-                        }
-                        continue;
+
+                // Waiting for the next complete picture would freeze the screen for good. Going on
+                // leaves marks that disappear where the picture changes.
+                if overflow_flag.swap(false, Ordering::AcqRel) {
+                    warn!("The PC could not keep up with the iPhone's picture; a part is missing");
+                    if let Some(tel) = &telemetry {
+                        tel.record_compressed_drop();
                     }
-                    awaiting_idr = false;
                 }
 
                 let input_buf: &[u8] = if is_idr && !param_sets.is_empty() {
                     idr_buf.clear();
                     idr_buf.reserve(param_sets.len() + annex_b_buf.len());
-                    idr_buf.extend_from_slice(&param_sets);
+                    idr_buf.extend_from_slice(param_sets);
                     idr_buf.extend_from_slice(&annex_b_buf);
                     &idr_buf
                 } else {
@@ -497,5 +539,61 @@ mod tests {
         assert_eq!(link(), AirPlayLink::Live);
         drop(second);
         assert_eq!(link(), AirPlayLink::Lost);
+    }
+
+    #[test]
+    fn finds_a_complete_picture_behind_other_units() {
+        let packet = [0, 0, 0, 2, 0x06, 1, 0, 0, 0, 1, 0x65, 0, 0, 0, 9, 1];
+        assert_eq!(nal_types(&packet, false).collect::<Vec<_>>(), [6, 5]);
+        assert_eq!(nal_types(&[0, 0, 0, 1, 0x26], true).next(), Some(19));
+        assert_eq!(nal_types(&[], false).next(), None);
+    }
+
+    #[test]
+    fn a_burst_waits_for_the_decoder() {
+        let (tx, waiting) = mpsc::sync_channel(QUEUE);
+        let mut session = MirraAirPlayVideoSession {
+            tx,
+            overflow_flag: Arc::default(),
+            session: 1,
+            sessions: Arc::default(),
+            status: watch::Sender::default(),
+        };
+        // Five seconds of pictures while the decoder is busy.
+        for timestamp in 0..300 {
+            session.on_video(VideoPacket {
+                kind: PacketKind::Payload,
+                timestamp,
+                screen_off: false,
+                payload: Bytes::new(),
+            });
+        }
+        assert!(!session.overflow_flag.load(Ordering::Acquire));
+        assert_eq!(waiting.try_iter().count(), 300);
+    }
+
+    #[test]
+    fn a_locked_phone_shows_until_the_next_picture() {
+        let handler = MirraAirPlayVideoHandler {
+            frame_tx: None,
+            telemetry: None,
+            status: watch::Sender::default(),
+            sessions: Arc::default(),
+        };
+        let mut session = handler.video_init();
+        let mut send = |kind, screen_off| {
+            session.on_video(VideoPacket {
+                kind,
+                timestamp: 0,
+                screen_off,
+                payload: Bytes::new(),
+            });
+            handler.status.borrow().screen_off
+        };
+        assert!(!send(PacketKind::AvcC, false));
+        assert!(send(PacketKind::AvcC, true));
+        // Statistics keep coming while the screen is off.
+        assert!(send(PacketKind::Plist, false));
+        assert!(!send(PacketKind::Payload, false));
     }
 }

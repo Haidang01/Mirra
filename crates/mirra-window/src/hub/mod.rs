@@ -3,6 +3,7 @@ mod dialogs;
 mod model;
 mod surface;
 mod thumb_cache;
+mod tray;
 mod views;
 
 pub use app::run_control_hub_app;
