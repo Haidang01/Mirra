@@ -19,6 +19,6 @@ $files = @(
     (Join-Path $root 'THIRD-PARTY-NOTICES.txt')
 )
 foreach ($file in $files) { Copy-Item $file $out -Force }
-Copy-Item (Join-Path $root 'crates\mirra-input\src\bluetooth\LICENSE-IceScreenTouch') $out -Force
-Copy-Item (Join-Path $root '.tools\ffmpeg-src\ffmpeg-7.1.6\COPYING.LGPLv2.1') (Join-Path $out 'FFmpeg-LICENSE-LGPL-2.1.txt') -Force
+New-Item -ItemType Directory -Force (Join-Path $out 'licenses') | Out-Null
+Copy-Item (Join-Path $root 'packaging\licenses\*') (Join-Path $out 'licenses') -Force
 Get-ChildItem $out | Select-Object Name, Length

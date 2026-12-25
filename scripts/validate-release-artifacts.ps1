@@ -29,7 +29,6 @@ try {
 
     Write-Host "==> Validating Release Candidate Artifacts in $resolvedDist ($tag)" -ForegroundColor Cyan
 
-    $standaloneExe = Join-Path $resolvedDist "mirra-$tag-windows-x64.exe"
     $portableZip   = Join-Path $resolvedDist "Mirra-$tag-windows-x64-portable.zip"
     $setupExe      = Join-Path $resolvedDist "Mirra-$tag-windows-x64-setup.exe"
     $shaFile       = Join-Path $resolvedDist "SHA256SUMS.txt"
@@ -37,7 +36,7 @@ try {
     $sbomFile      = Join-Path $resolvedDist "sbom.cdx.json"
     $notesFile     = Join-Path $resolvedDist "RELEASE_NOTES.md"
 
-    foreach ($req in @($standaloneExe, $portableZip, $shaFile, $manifestFile, $sbomFile, $notesFile)) {
+    foreach ($req in @($portableZip, $shaFile, $manifestFile, $sbomFile, $notesFile)) {
         if (-not (Test-Path $req)) {
             throw "Required release artifact missing: $req"
         }
@@ -46,19 +45,9 @@ try {
         throw "Required Windows Setup Installer missing: $setupExe"
     }
 
-    # 1. Verify PE metadata & zero eager mfplat.dll import on standalone EXE
-    & (Join-Path $PSScriptRoot "verify-build-env.ps1") -PeOnly -BinaryPath $standaloneExe -ForbidImports "mfplat.dll"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Standalone PE validation failed."
-    }
-
-    $standaloneHash = (Get-FileHash $standaloneExe -Algorithm SHA256).Hash.ToLowerInvariant()
-
     # 2. Verify SHA256SUMS.txt matches every listed artifact byte-for-byte
     $shaLines = @(Get-Content $shaFile | Where-Object { $_.Trim() -ne "" })
-    if ($shaLines.Count -lt 2) {
-        throw "SHA256SUMS.txt has fewer than 2 entries."
-    }
+    if ($shaLines.Count -lt 1) { throw "SHA256SUMS.txt is empty." }
     $checkedNames = @()
     foreach ($line in $shaLines) {
         if ($line -notmatch '^([0-9a-fA-F]{64})\s{2}(.+)$') {
@@ -89,22 +78,20 @@ try {
                 if ($entry.FullName -match '\.\.' -or $entry.FullName.StartsWith("/") -or $entry.FullName.StartsWith("\")) {
                     throw "Unsafe path traversal entry detected in ZIP: $($entry.FullName)"
                 }
-                $entryNames += $entry.FullName
+                $entryNames += $entry.FullName.Replace("\", "/")
                 if ($entry.FullName -eq "mirra.exe") {
                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tempExe, $true)
                 }
             }
-            $requiredZipEntries = @("mirra.exe", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt")
+            $requiredZipEntries = @("mirra.exe", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "licenses/LICENSE-GPL-3.0.txt")
             foreach ($need in $requiredZipEntries) {
                 if ($need -notin $entryNames) {
                     throw "Portable ZIP is missing required file: $need"
                 }
             }
-            $zipExeHash = (Get-FileHash $tempExe -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($zipExeHash -ne $standaloneHash) {
-                throw "Portable ZIP mirra.exe SHA-256 ($zipExeHash) differs from standalone EXE ($standaloneHash)!"
-            }
-            Write-Host "  [ZIP OK] All 5 required entries present & mirra.exe matches standalone SHA-256." -ForegroundColor Green
+            & (Join-Path $PSScriptRoot "verify-build-env.ps1") -PeOnly -BinaryPath $tempExe -ForbidImports "mfplat.dll"
+            if ($LASTEXITCODE -ne 0) { throw "PE validation of the packaged mirra.exe failed." }
+            Write-Host "  [ZIP OK] Required files present and mirra.exe is valid." -ForegroundColor Green
         } finally {
             if (Test-Path $tempExe) { Remove-Item $tempExe -Force -ErrorAction SilentlyContinue }
         }
@@ -123,8 +110,7 @@ try {
 
     # 5. Optional Authenticode signature check (mandatory in production signed releases)
     if ($RequireSignature) {
-        $exesToCheck = @($standaloneExe)
-        if (Test-Path $setupExe) { $exesToCheck += $setupExe }
+        $exesToCheck = @($setupExe)
         foreach ($exe in $exesToCheck) {
             $sig = Get-AuthenticodeSignature -FilePath $exe
             if ($sig.Status -ne "Valid") {

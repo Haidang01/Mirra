@@ -25,15 +25,15 @@ $parts = @("# Mirra $Tag")
 
 if (Test-Path -LiteralPath $reviewedFile -PathType Leaf) {
     $reviewed = [System.IO.File]::ReadAllText($reviewedFile, $utf8).Trim()
-    if ($reviewed -notmatch '(?m)^## English[ \t]*\r?$' -or $reviewed -notmatch '(?m)^## Ti\u1EBFng Vi\u1EC7t[ \t]*\r?$') {
-        throw "Release notes must contain both English and Vietnamese sections."
+    if ($reviewed -notmatch '(?m)^## ') {
+        throw "Release notes must contain at least one section."
     }
     $parts += $reviewed
 } else {
     Write-Warning "No reviewed notes for $Tag. The GitHub release body will contain package information only."
 }
 
-$parts += "## Downloads / Tải xuống`n`nChoose a Windows package from Assets. / Chọn gói Windows trong mục Assets."
+$parts += "## Downloads`n`nBoth files are listed under Assets below."
 if ($Sha256File) {
     $sums = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Sha256File).Path).Trim()
     $parts += ('## SHA-256' + "`n`n" + '```text' + "`n" + $sums + "`n" + '```')

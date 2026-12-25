@@ -27,6 +27,8 @@ NASM_DIR="$ROOT/.tools/nasm/nasm-$NASM_VERSION"
 export PATH="${MINGW_BIN:-/c/msys64/ucrt64/bin}:$NASM_DIR:/usr/bin:$PATH"
 
 mkdir -p "$BUILD"
+# configure cannot use a Windows-style TMPDIR
+export TMPDIR="$BUILD"
 cd "$BUILD"
 
 "$SRC/configure" \
@@ -55,6 +57,7 @@ cd "$BUILD"
   --enable-decoder=hevc \
   --enable-decoder=aac \
   --enable-hwaccel=hevc_d3d11va,hevc_d3d11va2 \
+  --extra-cflags="-ffile-prefix-map=$(cygpath -m "$ROOT")/.tools/ffmpeg-src/=" \
   --enable-static \
   --disable-shared
 

@@ -23,7 +23,9 @@ param(
     [switch]$RequireInstaller,
     [switch]$RequireComplianceGate,
     [switch]$RequireSignature,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Build with the active Rust version when the pinned one is not installed. The manifest records it.
+    [switch]$SkipEnvironmentCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,8 +55,10 @@ try {
     Write-Host "==> Mirra Deterministic Candidate Packaging: $tag (sha=$sourceSha, target=$Target)" -ForegroundColor Cyan
 
     # 1. Verify build environment & lockfile
-    & (Join-Path $PSScriptRoot "verify-build-env.ps1") -ExpectedTarget $Target -RequireIscc:$RequireInstaller
-    if ($LASTEXITCODE -ne 0) { throw "Build environment verification failed." }
+    if (-not $SkipEnvironmentCheck) {
+        & (Join-Path $PSScriptRoot "verify-build-env.ps1") -ExpectedTarget $Target -RequireIscc:$RequireInstaller
+        if ($LASTEXITCODE -ne 0) { throw "Build environment verification failed." }
+    }
 
     # 2. Generate SBOM, THIRD-PARTY-NOTICES, and evaluate T03 compliance gate
     $complianceDir = Join-Path $distDir "compliance-$runId"
@@ -88,6 +92,13 @@ try {
 
     # 4. Build optimized release binary & discover exact executable path from Cargo JSON output
     $env:MIRRA_EXPORT_ICO_PATH = $icoExport
+    # Keep this PC's folder and user names out of the published program.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        "--remap-path-prefix=$env:USERPROFILE=home"
+        "--remap-path-prefix=$cargoHome=cargo"
+        "--remap-path-prefix=$repoRoot=mirra"
+    ) -join [char]0x1f
     $exeSrc = ""
     if (-not $SkipBuild) {
         Write-Host "==> Building locked release binary (mirra.exe$(if ($CargoFeatures) { " --features $CargoFeatures" }))..." -ForegroundColor Cyan
@@ -115,8 +126,23 @@ try {
     Write-Host "  [OK] Resolved exact built binary: $exeSrc" -ForegroundColor Green
 
     # Verify PE metadata & zero eager mfplat.dll import BEFORE staging
-    & (Join-Path $PSScriptRoot "verify-build-env.ps1") -ExpectedTarget $Target -BinaryPath $exeSrc -ForbidImports "mfplat.dll"
+    & (Join-Path $PSScriptRoot "verify-build-env.ps1") -PeOnly -BinaryPath $exeSrc -ForbidImports "mfplat.dll"
     if ($LASTEXITCODE -ne 0) { throw "Built PE validation failed." }
+
+    # Decoder for sound and HEVC, made by build-ffmpeg-libs.sh and build-ffmpeg-dll.sh
+    $ffmpegDll = Join-Path $repoRoot ".tools\ffmpeg-dll\mirra_ffmpeg.dll"
+    $hasDll = Test-Path $ffmpegDll
+    if (-not $hasDll -and $CargoFeatures -notmatch "libavcodec-static") {
+        throw "Missing $ffmpegDll. Without it the app has no sound."
+    }
+    foreach ($file in @($exeSrc) + @($ffmpegDll | Where-Object { $hasDll })) {
+        $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($file))
+        foreach ($private in @($env:USERPROFILE, $env:USERPROFILE.Replace("\", "/"))) {
+            if ($text.IndexOf($private, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$file contains the path of this user's folder. Build it again without local paths."
+            }
+        }
+    }
 
     # 5. Stage immutable files into unique staging folder
     Write-Host "==> Staging immutable candidate payload..." -ForegroundColor Cyan
@@ -129,24 +155,25 @@ try {
     Copy-Item (Join-Path $repoRoot "LICENSE-APACHE") (Join-Path $stagePayloadDir "LICENSE-APACHE") -Force
     Copy-Item (Join-Path $complianceDir "THIRD-PARTY-NOTICES.txt") (Join-Path $stagePayloadDir "THIRD-PARTY-NOTICES.txt") -Force
 
+    Copy-Item (Join-Path $repoRoot "packaging\licenses") (Join-Path $stagePayloadDir "licenses") -Recurse -Force
+    if ($hasDll) { Copy-Item $ffmpegDll $stagePayloadDir -Force }
+
     $portableZipName   = "Mirra-$tag-windows-x64-portable.zip"
-    $standaloneExeName = "mirra-$tag-windows-x64.exe"
     $setupExeName      = "Mirra-$tag-windows-x64-setup.exe"
 
     $portableZipPath   = Join-Path $distDir $portableZipName
-    $standaloneExePath = Join-Path $distDir $standaloneExeName
     $setupExePath      = Join-Path $distDir $setupExeName
 
     if (Test-Path $portableZipPath) { Remove-Item $portableZipPath -Force }
     Compress-Archive -Path (Join-Path $stagePayloadDir "*") -DestinationPath $portableZipPath -CompressionLevel Optimal -Force
-    Copy-Item $exeSrc $standaloneExePath -Force
 
     # 6. Build Windows per-user Setup Installer via Inno Setup
     $isccCmd = Get-Command "iscc" -ErrorAction SilentlyContinue
     $isccPath = if ($isccCmd) { $isccCmd.Source } else {
         @(
             "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-            "C:\Program Files\Inno Setup 6\ISCC.exe"
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $repoRoot ".tools\inno\ISCC.exe")
         ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     }
 
@@ -183,7 +210,7 @@ try {
     Copy-Item (Join-Path $complianceDir "sbom.cdx.json") $sbomDistPath -Force
     Copy-Item (Join-Path $complianceDir "compliance-report.json") (Join-Path $distDir "compliance-report.json") -Force
 
-    $artifacts = @($portableZipPath, $standaloneExePath)
+    $artifacts = @($portableZipPath)
     if ($hasInstaller) { $artifacts += $setupExePath }
 
     $shaLines = New-Object System.Collections.Generic.List[string]
@@ -193,7 +220,6 @@ try {
         $name = Split-Path -Leaf $art
         $size = (Get-Item $art).Length
         $role = if ($art -eq $portableZipPath) { "portable" }
-                elseif ($art -eq $standaloneExePath) { "exe" }
                 else { "installer" }
         $shaLines.Add("$hash  $name")
         $manifestArtifacts.Add([ordered]@{
@@ -246,7 +272,7 @@ try {
     Write-Host " Mirra $tag candidate verified in $distDir" -ForegroundColor Green
     Write-Host "========================================" -ForegroundColor Green
 } finally {
-    Remove-Item Env:MIRRA_EXPORT_ICO_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:MIRRA_EXPORT_ICO_PATH, Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path (Join-Path $distDir "compliance-$runId")) {
         Remove-Item (Join-Path $distDir "compliance-$runId") -Recurse -Force -ErrorAction SilentlyContinue

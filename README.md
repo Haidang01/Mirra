@@ -1,221 +1,212 @@
 <div align="center">
 
-<img src="images/icon.png" width="128" alt="Biểu tượng Mirra">
+<img src="images/icon.png" width="128" alt="Mirra icon">
 
 # Mirra
 
-**Xem và điều khiển iPhone ngay trên máy tính Windows, không cần cáp.**
+**See and control your iPhone on a Windows PC, without a cable.**
 
-Hình và tiếng đi qua AirPlay. Chuột và bàn phím đi qua Bluetooth.<br>
-Không bẻ khóa, không cài app lên iPhone, miễn phí.
+Picture and sound come over AirPlay. Mouse and keyboard go over Bluetooth.<br>
+No jailbreak, no app on the iPhone, free.
 
-[Tính năng](#tính-năng) · [Cách dùng](#cách-dùng) · [Phím tắt](#phím-tắt) · [Tự build](#tự-build) · [Gặp lỗi](#gặp-lỗi) · [English](#english)
+**[Download for Windows](https://github.com/Haidang01/Mirra/releases/latest)**
+
+[Features](#features) · [Install](#install) · [First connection](#first-connection) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
 
 </div>
 
 ---
 
-| Bắt đầu | Chờ iPhone | Đã kết nối | Cài đặt |
+| Start | Waiting for the iPhone | Connected | Settings |
 | :---: | :---: | :---: | :---: |
-| <img src="images/start.png" width="200" alt="Màn hình bắt đầu"> | <img src="images/waiting.png" width="200" alt="Đang chờ iPhone"> | <img src="images/connected.png" width="200" alt="iPhone đã kết nối"> | <img src="images/settings.png" width="200" alt="Trang cài đặt"> |
+| <img src="images/start.png" width="200" alt="Start screen"> | <img src="images/waiting.png" width="200" alt="Waiting for the iPhone"> | <img src="images/connected.png" width="200" alt="iPhone connected"> | <img src="images/settings.png" width="200" alt="Settings page"> |
 
-## Tính năng
+## Features
 
-**Hình và tiếng**
-- Hiện màn hình iPhone trong một cửa sổ hình iPhone, kéo to nhỏ tự do và giữ đúng tỉ lệ.
-- Phát tiếng iPhone ra loa máy tính, chỉnh âm lượng và chọn loa ngay trong app.
-- Chữ vẫn dễ đọc khi thu nhỏ cửa sổ.
+**Picture and sound**
+- Shows the iPhone screen in an iPhone-shaped window that you can resize freely.
+- Plays iPhone sound on the PC, with volume and speaker choice in the app.
+- Keeps text readable when the window is small.
 
-**Điều khiển**
-- Chạm, kéo, cuộn, chụm hai ngón bằng chuột.
-- Nút Home, đa nhiệm, khóa máy, âm lượng.
-- Gõ thẳng từ bàn phím máy tính, có tiếng Việt (Telex hoặc VNI).
-- Dán chữ từ máy tính sang iPhone bằng `Ctrl+V`.
+**Control**
+- Tap, drag, scroll, and pinch with the mouse.
+- Home, app switcher, lock, and volume buttons.
+- Type from the PC keyboard, including Vietnamese (Telex or VNI).
+- Paste text from the PC to the iPhone with `Ctrl+V`.
 
-**Kết nối**
-- Một nút **Kết nối**, app chỉ từng bước còn lại.
-- Mã PIN 4 số cho lần đầu, để người khác cùng mạng không chiếu nhầm vào máy bạn.
-- iPhone đã ghép Bluetooth tự nối lại; mất hình thì app báo và chờ iPhone chọn lại.
-- Tìm được máy tính cả ở một số mạng Wi-Fi chặn dò tìm thiết bị, nhờ báo địa chỉ qua Bluetooth.
-- Giữ iPhone không tự khóa khi đang chiếu, dừng sau 30 phút không dùng.
+**Connection**
+- One **Connect** button; the app shows the remaining steps.
+- A 4-digit PIN the first time, so other people on your network cannot mirror to your PC by mistake.
+- A paired iPhone reconnects over Bluetooth by itself. If the picture drops, the app tells you and waits for the iPhone.
+- Works on some Wi-Fi networks that block device discovery, because the PC also sends its address over Bluetooth.
+- Keeps the iPhone from locking itself while mirroring, until you have not used it from the PC for 30 minutes.
 
-**Giao diện**
-- Tiếng Việt và tiếng Anh, nền tối hoặc sáng.
-- Giao diện kính trong mờ cho cả app lẫn khung iPhone, bật tắt trong Cài đặt.
+**Look**
+- Vietnamese and English, dark and light.
+- An optional glass style for the app and the iPhone frame.
 
-## Yêu cầu
+## Requirements
 
-| | Cần có |
+| | You need |
 | --- | --- |
-| Máy tính | Windows 11 bản 64-bit, có Wi-Fi và Bluetooth. Giao diện kính cần Windows 11 22H2 trở lên |
-| iPhone | Đã thử trên iPhone 14 Pro Max, iOS 26.2. Máy và phiên bản khác chưa thử |
-| Mạng | iPhone và máy tính kết nối được với nhau trong cùng một mạng Wi-Fi |
+| PC | 64-bit Windows 11 with Wi-Fi and Bluetooth. The glass style needs version 22H2 or later |
+| iPhone | Tested with an iPhone 14 Pro Max on iOS 26.2. Other models and versions have not been tested |
+| Network | The iPhone and the PC on the same Wi-Fi network, able to reach each other |
 
-Không cần tài khoản, không cần gói giải mã trả phí của Windows, không cần Chế độ nhà phát triển trên iPhone.
+You do not need an account, a paid Windows video extension, or Developer Mode on the iPhone.
 
-## Cách dùng
+## Install
 
-Lần đầu:
+1. Open the [latest release](https://github.com/Haidang01/Mirra/releases/latest) and download the file ending in **`-setup.exe`**.
+2. Open it and follow the steps. It installs for your Windows account only and does not need an administrator.
+3. Windows may show "Windows protected your PC", because the installer is not signed. Choose **More info**, then **Run anyway**.
 
-1. Cho iPhone và máy tính vào **cùng một mạng Wi-Fi**, bật **Bluetooth** trên cả hai.
-2. Trên iPhone: **Cài đặt > Trợ năng > Thu phóng**, bật lên. Không cần phóng to. iPhone cần mục này để nhận chạm từ máy tính.
-3. Mở `mirra.exe`, bấm **Kết nối**. Nếu Windows hỏi về tường lửa, chọn **Allow** cho loại mạng bạn đang dùng.
-4. Trên iPhone: **Cài đặt > Bluetooth**, chọn tên máy tính.
-5. Trên iPhone: vuốt từ góc trên bên phải xuống, bấm **Phản chiếu màn hình**, chọn **Mirra**, rồi nhập mã 4 số hiện trên máy tính.
+To use Mirra without installing it, download the **`-portable.zip`** file, extract it, and open `mirra.exe`.
 
-Những lần sau chỉ cần bấm **Kết nối** trên máy tính và chọn **Mirra** trong Phản chiếu màn hình trên iPhone.
+Mirra starts in Vietnamese. For English, open **Cài đặt > Ngôn ngữ > English**.
 
-**Gõ tiếng Việt:** trên iPhone, thêm bàn phím **Tiếng Việt Telex** cho bàn phím cứng và để Mirra ở kiểu Telex (mặc định). Bấm `Ctrl+Space` để đổi bàn phím của iPhone khi cần gõ tiếng Anh.
+To remove Mirra, use **Settings > Apps** in Windows. Your settings stay in `%LOCALAPPDATA%\Mirra` until you delete that folder.
 
-## Phím tắt
+## First connection
 
-Dùng khi cửa sổ iPhone đang được chọn.
+1. Put the iPhone and the PC on the **same Wi-Fi network** and turn on **Bluetooth** on both.
+2. On the iPhone, turn on **Settings > Accessibility > Zoom**. You do not have to zoom in; the iPhone needs this setting to accept touches from the PC.
+3. Open Mirra and click **Connect**. If Windows Firewall asks, choose **Allow** for the kind of network you are on.
+4. On the iPhone, open **Settings > Bluetooth** and choose your PC.
+5. On the iPhone, swipe down from the top-right corner, tap **Screen Mirroring**, choose **Mirra**, and enter the 4-digit code shown on the PC.
 
-| Thao tác | Phím hoặc chuột |
+After that, click **Connect** on the PC and choose **Mirra** under Screen Mirroring on the iPhone.
+
+Once connected, the main window hides and only the iPhone stays on the screen. To change settings, click the Mirra icon next to the clock. Closing the main window does not disconnect the iPhone; to quit, right-click the icon.
+
+**Typing Vietnamese:** on the iPhone, add the **Vietnamese Telex** layout for the hardware keyboard, and keep Mirra set to Telex (the default). Press `Ctrl+Space` to switch the iPhone keyboard when you want to type English.
+
+## Shortcuts
+
+These work while the iPhone window is selected.
+
+| Action | Key or mouse |
 | --- | --- |
-| Chạm, kéo | Chuột trái |
-| Cuộn | Con lăn |
-| Phóng to, thu nhỏ nội dung | `Ctrl` + con lăn |
-| Màn hình chính | `Esc`, nút giữa chuột hoặc `Ctrl+Shift+H` |
-| Đa nhiệm | `Ctrl+Shift+A` |
-| Khóa máy | `Ctrl+Shift+L` |
-| Tăng, giảm âm lượng | `Ctrl+Shift+↑`, `Ctrl+Shift+↓` |
-| Đổi bàn phím iPhone | `Ctrl+Space` |
-| Dán chữ từ máy tính | `Ctrl+V` |
-| Chọn hết, hoàn tác, làm lại | `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y` |
-| Đổi cỡ cửa sổ | `Ctrl` `+`, `Ctrl` `-`, hoặc kéo mép cửa sổ |
-| Di chuyển cửa sổ | Kéo viền iPhone, hoặc `Alt` + kéo |
-| Xoay 90° | `Ctrl+Shift+R` |
-| Ghim cửa sổ lên trên cùng | `Ctrl+Shift+T` |
-| Chụp màn hình | `Ctrl+Shift+S` (lưu vào `Pictures\Mirra`) |
-| Hiện thông số hình | `Ctrl+Shift+F` |
-| Đóng cửa sổ iPhone | `Ctrl+Q` |
+| Tap, drag | Left button |
+| Scroll | Wheel |
+| Pinch to zoom | `Ctrl` + wheel |
+| Home Screen | `Esc`, middle button, or `Ctrl+Shift+H` |
+| App switcher | `Ctrl+Shift+A` |
+| Lock | `Ctrl+Shift+L` |
+| Volume up, down | `Ctrl+Shift+↑`, `Ctrl+Shift+↓` |
+| Switch the iPhone keyboard | `Ctrl+Space` |
+| Paste text from the PC | `Ctrl+V` |
+| Select all, undo, redo | `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y` |
+| Resize the window | `Ctrl` `+`, `Ctrl` `-`, or drag an edge |
+| Move the window | Drag the iPhone frame, or `Alt` + drag |
+| Rotate 90° | `Ctrl+Shift+R` |
+| Keep the window on top | `Ctrl+Shift+T` |
+| Take a screenshot | `Ctrl+Shift+S` (saved in `Pictures\Mirra`) |
+| Show picture statistics | `Ctrl+Shift+F` |
+| Close the iPhone window | `Ctrl+Q` |
 
-## Giới hạn hiện tại
+## Known limits
 
-- **iPhone phải mở khóa.** iPhone khóa thì AirPlay ngừng gửi hình.
-- **Phải tự chọn Phản chiếu màn hình trên iPhone** mỗi lần kết nối. iOS không cho máy tính bật thay.
-- **Chưa chép được chữ từ iPhone về máy tính** khi dùng Bluetooth.
-- **Nội dung có bản quyền** (phim trong một số app) có thể hiện màn hình đen.
-- **Telex đổi cả chữ tiếng Anh**, ví dụ "test" thành "tét"; hãy đổi bàn phím bằng `Ctrl+Space`.
-- Khi iPhone đang phóng to bằng Thu phóng, điểm chạm bị lệch.
-- Màn hình ngang, dán đoạn dài và chữ có biểu tượng cảm xúc chưa được thử kỹ.
-- Chưa hiện thông báo iPhone trên Windows.
+- **The iPhone must stay unlocked.** AirPlay stops sending the picture when it locks.
+- **You start Screen Mirroring on the iPhone each time.** iOS does not let a PC do it.
+- **Text cannot be copied from the iPhone to the PC** over Bluetooth.
+- **Protected video** in some apps may appear black.
+- **Telex also changes English words**, for example "test" becomes "tét". Switch the keyboard with `Ctrl+Space`.
+- Touches land in the wrong place while the iPhone is zoomed in with Zoom.
+- Landscape, long pastes, and pasted emoji have not been tested well.
 
-## Gặp lỗi
+## Troubleshooting
 
-| Hiện tượng | Cách xử lý |
+| Problem | What to do |
 | --- | --- |
-| iPhone không thấy **Mirra** | Kiểm tra hai máy cùng Wi-Fi. Ghép Bluetooth trước rồi mở lại Phản chiếu màn hình. Cho `mirra.exe` qua tường lửa Windows |
-| Có hình nhưng không điều khiển được | Kiểm tra iPhone đã nối Bluetooth với máy tính và **Thu phóng** đã bật |
-| Chữ ra kiểu "ve62 chu7a" | Trong Cài đặt của Mirra chọn **Telex**, trên iPhone chọn bàn phím **Tiếng Việt Telex** |
-| Chạm lệch chỗ | Đưa iPhone về cỡ bình thường: chạm hai lần bằng ba ngón tay |
-| Không rõ lý do | Chạy `mirra doctor` trong PowerShell để kiểm tra máy |
+| The iPhone does not list **Mirra** | Check that both devices are on the same Wi-Fi. Pair Bluetooth first, then open Screen Mirroring again. Allow Mirra through Windows Firewall |
+| There is a picture but no control | Check that the iPhone is connected to the PC over Bluetooth and that **Zoom** is on |
+| Vietnamese comes out as "ve62 chu7a" | Choose **Telex** in Mirra's settings and the **Vietnamese Telex** layout on the iPhone |
+| Touches land in the wrong place | Return the iPhone to its normal size: double-tap with three fingers |
+| Something else | In Mirra, open **Settings** and run the PC check, or [report the problem](https://github.com/Haidang01/Mirra/issues) |
 
-Nhật ký nằm ở `%LOCALAPPDATA%\Mirra\logs\mirra.log`.
+The log is in `%LOCALAPPDATA%\Mirra\logs\mirra.log`. Look through it before you share it.
 
-## Riêng tư
+## Privacy
 
-- Hình, tiếng và phím gõ đi thẳng giữa iPhone và máy tính, không qua máy chủ nào.
-- Cài đặt và khóa ghép đôi chỉ nằm trong `%LOCALAPPDATA%\Mirra`. Xóa `airplay_pairing.json` ở đó thì mọi iPhone phải nhập lại PIN.
-- Không quảng cáo, không thu thập dữ liệu.
+- Picture, sound, and typing go directly between the iPhone and the PC, not through a server.
+- For notifications, Mirra asks the App Store for the name and icon of each app, once per app. Apple only gets the app's identifier, never the notification.
+- Settings and pairing keys stay in `%LOCALAPPDATA%\Mirra`. If you delete `airplay_pairing.json` there, every iPhone has to enter the PIN again.
+- No ads and no data collection.
 
-## Tự build
+## Build from source
 
-Cần có:
+You need:
 
-- [Rust](https://rustup.rs) với target `x86_64-pc-windows-gnu` (phiên bản ghi trong `rust-toolchain.toml`).
-- [MSYS2](https://www.msys2.org) UCRT64 có `gcc` và `binutils`. Đặt `C:\msys64\ucrt64\bin` ở đầu `PATH`, nếu không có thể lỗi `ld returned 116`.
-- Để có bộ giải mã đi kèm: mã nguồn [FFmpeg 7.1.6](https://ffmpeg.org/releases/) trong `.tools/ffmpeg-src/ffmpeg-7.1.6` và [NASM 3.02](https://www.nasm.us) trong `.tools/nasm/nasm-3.02`.
+- [Rust](https://rustup.rs) with the `x86_64-pc-windows-gnu` target (the version is in `rust-toolchain.toml`).
+- [MSYS2](https://www.msys2.org) UCRT64 with `gcc`, `binutils`, and `make`. Put `C:\msys64\ucrt64\bin` first in `PATH`; otherwise linking can fail with `ld returned 116`.
+- For the bundled decoder: the [FFmpeg 7.1.6](https://ffmpeg.org/releases/) source in `.tools/ffmpeg-src/ffmpeg-7.1.6` and [NASM 3.02](https://www.nasm.us) in `.tools/nasm/nasm-3.02`.
+- For the installer: [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
-**1. Build bộ giải mã** (trong cửa sổ MSYS2):
+**1. Build the decoder** (in an MSYS2 UCRT64 shell):
 
 ```bash
 scripts/build-ffmpeg-libs.sh
-scripts/build-ffmpeg-dll.sh target/x86_64-pc-windows-gnu/release
+scripts/build-ffmpeg-dll.sh
 ```
 
-**2. Build app** (trong PowerShell):
+**2. Test, build, and package the app** (in PowerShell):
 
 ```powershell
-cargo build --release --locked -p mirra-cli --target x86_64-pc-windows-gnu
+.\scripts\release.ps1 -RequireInstaller
 ```
 
-**3. Đóng gói** vào `dist\Mirra`, mở bằng cách bấm đúp `mirra.exe`:
+The installer and the portable ZIP are written to `dist`.
 
-```powershell
-.\scripts\package-portable.ps1
-```
-
-**Kiểm tra mã nguồn:**
+To work on the code:
 
 ```powershell
 cargo test --locked --workspace --target x86_64-pc-windows-gnu
 cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu
 ```
 
-## Dòng lệnh
+Cargo never deletes old build output. `scripts\build.ps1` runs any cargo command and then removes the copies it replaced, for example `.\scripts\build.ps1 test --workspace`.
 
-`mirra.exe` không kèm tham số sẽ mở giao diện. Một số lệnh hữu ích:
+## Command line
 
-| Lệnh | Việc làm |
+`mirra.exe` opens the app when you give it no command. Some useful commands:
+
+| Command | What it does |
 | --- | --- |
-| `mirra demo` | Mở cửa sổ iPhone với hình mẫu, không cần iPhone |
-| `mirra doctor` | Kiểm tra máy tính; thêm `--fix` để sửa những lỗi sửa được |
-| `mirra bluetooth-check` | Kiểm tra máy có điều khiển được iPhone qua Bluetooth không |
-| `mirra connect --bluetooth` | Kết nối không dây từ dòng lệnh |
-| `mirra airplay` | Chỉ nhận hình, không điều khiển |
-| `mirra --help` | Xem tất cả lệnh |
+| `mirra demo` | Opens the iPhone window with a sample picture; no iPhone needed |
+| `mirra doctor` | Checks the PC; add `--fix` to repair what can be repaired |
+| `mirra bluetooth-check` | Checks whether this PC can control an iPhone over Bluetooth |
+| `mirra connect --bluetooth` | Connects without a cable from the command line |
+| `mirra airplay` | Receives the picture only, without control |
+| `mirra --help` | Lists every command |
 
-Mirra còn có đường kết nối bằng cáp USB cho iOS 27 trở lên và chế độ WebDriverAgent. Hai đường này là phần nâng cao, chưa được thử đầy đủ.
+Mirra also has a USB route for iOS 27 and later and a WebDriverAgent mode. Both are for advanced users and have not been fully tested. The USB route may need Apple's Developer Disk Image: set `MIRRA_DDI_LOCAL_DIR` to a folder with your own copy, because Mirra does not include or download it.
 
-## Cấu trúc mã nguồn
+## Project layout
 
-| Thư mục | Nội dung |
+| Folder | Contents |
 | --- | --- |
-| `crates/mirra-cli` | Điểm khởi chạy, dòng lệnh, nối các phần với nhau |
-| `crates/mirra-window` | Giao diện, cửa sổ iPhone, vẽ bằng GPU |
-| `crates/mirra-video` | Nhận AirPlay, giải mã hình và tiếng |
-| `crates/mirra-input` | Điều khiển qua Bluetooth, gõ tiếng Việt, dán chữ |
-| `crates/mirra-ios` | Kết nối bằng cáp, truyền file |
-| `crates/mirra-diagnostics` | Các bước của `mirra doctor` |
-| `crates/mirra-core` | Cài đặt, kiểu dữ liệu và thông báo lỗi dùng chung |
-| `crates/mirra-tui` | Bảng điều khiển trong cửa sổ dòng lệnh |
-| `third_party/shairplay` | Thư viện nhận AirPlay, có chỉnh sửa |
-| `scripts`, `packaging` | Build, đóng gói, bộ cài đặt, kiểm tra giấy phép |
+| `crates/mirra-cli` | Entry point and command line; connects the other parts |
+| `crates/mirra-window` | App interface and the iPhone window, drawn on the GPU |
+| `crates/mirra-video` | AirPlay receiver, video and audio decoding |
+| `crates/mirra-input` | Bluetooth control, Vietnamese typing, pasting |
+| `crates/mirra-ios` | Cable connection and file transfer |
+| `crates/mirra-diagnostics` | Checks used by `mirra doctor` |
+| `crates/mirra-core` | Shared settings, types, and error messages |
+| `crates/mirra-tui` | Dashboard for the terminal |
+| `third_party/shairplay` | AirPlay library, with changes for Mirra |
+| `scripts`, `packaging` | Build, packaging, installer, and license checks |
 
-## Giấy phép
+## License
 
-Mirra phát hành theo giấy phép [MIT](LICENSE-MIT) hoặc [Apache-2.0](LICENSE-APACHE), tùy bạn chọn. Khi chia sẻ lại, hãy giữ nguyên hai file này.
+Mirra is available under the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license, whichever you prefer. Keep both files when you share it.
 
-Một số thành phần có giấy phép riêng:
+Some parts have their own licenses:
 
-- `third_party/shairplay`: LGPL-3.0 trở lên.
-- FFmpeg (`mirra_ffmpeg.dll`): LGPL-2.1 trở lên, có thể thay bằng bản bạn tự build.
-- IceScreen Touch (phần chạm qua Bluetooth): MIT.
+- `third_party/shairplay`: LGPL-3.0 or later. Its FairPlay code is not a clean-room implementation; its author explains the [open questions](third_party/shairplay/docs/fairplay-provenance.md).
+- FFmpeg (`mirra_ffmpeg.dll`): LGPL-2.1 or later. You can replace it with your own build.
+- IceScreen Touch (touch over Bluetooth): MIT.
 
-Danh sách đầy đủ ở [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+The full list is in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), and the license texts are in [packaging/licenses](packaging/licenses).
 
-iPhone, iOS và AirPlay là nhãn hiệu của Apple Inc. Mirra là dự án độc lập, không do Apple làm ra hay bảo trợ.
-
----
-
-## English
-
-**Mirra** shows and controls your iPhone on a Windows PC, without a cable. Picture and sound come over AirPlay; mouse and keyboard go over Bluetooth. No jailbreak, no app on the iPhone, free.
-
-**Requirements:** 64-bit Windows 11 with Wi-Fi and Bluetooth, and an iPhone on the same network. Tested with an iPhone 14 Pro Max on iOS 26.2 only.
-
-**First use**
-
-1. Put both devices on the same Wi-Fi and turn on Bluetooth.
-2. On the iPhone, turn on **Settings > Accessibility > Zoom** (no need to zoom in).
-3. Open `mirra.exe` and click **Connect**. Allow it through Windows Firewall if asked.
-4. On the iPhone, open **Settings > Bluetooth** and choose your PC.
-5. Open Control Center, tap **Screen Mirroring**, choose **Mirra**, and enter the 4-digit code shown on the PC.
-
-**Known limits:** the iPhone must stay unlocked, Screen Mirroring has to be started on the iPhone each time, text can be pasted to the iPhone but not copied back, and protected video may appear black.
-
-**Build:** see [Tự build](#tự-build); the commands are the same.
-
-**License:** [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Bundled components have their own licences, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+iPhone, iOS, and AirPlay are trademarks of Apple Inc. Mirra is an independent project and is not made or endorsed by Apple.

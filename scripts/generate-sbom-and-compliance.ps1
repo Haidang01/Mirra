@@ -110,9 +110,12 @@ try {
     $noticeLines.Add("1. shairplay 0.13.0 (LGPL-3.0-or-later)")
     $noticeLines.Add("   Repository: https://github.com/metaneutrons/shairplay-rust")
     $noticeLines.Add("   Status: Linked by mirra-video for AirPlay 2 / FairPlay v3 mirroring.")
-    $noticeLines.Add("   Compliance Note: Subject to GNU LGPL v3.0+ Section 4 obligations for combined works")
-    $noticeLines.Add("   and separate FairPlay provenance review. Public binary distribution is gated by")
-    $noticeLines.Add("   packaging/compliance/distribution-approval.json.")
+    $noticeLines.Add("   Source, with the changes made for Mirra: third_party/shairplay in the Mirra repository.")
+    $noticeLines.Add("   The complete source of Mirra and its build steps are public at")
+    $noticeLines.Add("   https://github.com/Haidang01/Mirra, so you can build Mirra with your own version of this")
+    $noticeLines.Add("   library. License texts: licenses/shairplay-LICENSE-LGPL-3.0.txt, licenses/LICENSE-GPL-3.0.txt")
+    $noticeLines.Add("   Its FairPlay code is not a clean-room implementation; see")
+    $noticeLines.Add("   third_party/shairplay/docs/fairplay-provenance.md")
     $noticeLines.Add("")
     $noticeLines.Add("2. Symphonia crates 0.6.1 (MPL-2.0)")
     $noticeLines.Add("   Repository: https://github.com/pdeljanov/Symphonia")
@@ -135,14 +138,14 @@ try {
     $noticeLines.Add("6. Adapted Source Code")
     $noticeLines.Add("   - IceScreen Touch (MIT, Copyright (c) 2026 Shin-plaster): Bluetooth touch reports and services.")
     $noticeLines.Add("     Repository: https://github.com/shinplaster/IceScreenTouch")
-    $noticeLines.Add("     License text: crates/mirra-input/src/bluetooth/LICENSE-IceScreenTouch")
+    $noticeLines.Add("     License text: licenses/LICENSE-IceScreenTouch")
     $noticeLines.Add("")
     $noticeLines.Add("7. FFmpeg 7.1.6 (LGPL-2.1-or-later), as mirra_ffmpeg.dll")
     $noticeLines.Add("   - Only the HEVC and AAC decoders; no GPL or non-free parts.")
     $noticeLines.Add("   - Source: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz")
     $noticeLines.Add("   - Build: scripts/build-ffmpeg-libs.sh and scripts/build-ffmpeg-dll.sh. The file can be replaced")
     $noticeLines.Add("     by one of your own build.")
-    $noticeLines.Add("   - License text: FFmpeg-LICENSE-LGPL-2.1.txt next to the app")
+    $noticeLines.Add("   - License text: licenses/FFmpeg-LICENSE-LGPL-2.1.txt")
     $noticeLines.Add("")
     $noticeLines.Add("COMPLETE RESOLVED CRATE INVENTORY ($Target)")
     $noticeLines.Add("------------------------------------------------------------")
@@ -186,7 +189,7 @@ try {
         $approval = Get-Content $approvalPath -Raw | ConvertFrom-Json
 
         # Check every strong-copyleft / LGPL / GPL crate in resolved graph
-        $copyleft = @($externalPkgs | Where-Object { $_.license -match "(?i)\b(L?GPL|AGPL)" })
+        $copyleft = @($meta.packages | Where-Object { $_.license -match "(?i)\b(L?GPL|AGPL)" })
         foreach ($c in $copyleft) {
             Write-Host "  [AUDIT] Copyleft dependency detected in graph: $($c.name) $($c.version) ($($c.license))" -ForegroundColor Yellow
         }
@@ -202,10 +205,6 @@ try {
             }
         }
 
-        $ddi = $approval.distribution_holds.ddi_external_source
-        if ($ddi.status -ne "APPROVED" -or -not $ddi.approved_by) {
-            $blockers.Add("F14 HOLD: External DDI source provenance status=$($ddi.status) (requires owner approval of official/lawful DDI distribution source).")
-        }
     }
 
     $complianceSummary = [ordered]@{

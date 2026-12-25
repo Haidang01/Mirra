@@ -5,7 +5,7 @@
     .\scripts\verify-build-env.ps1
     .\scripts\verify-build-env.ps1 -BinaryPath target\release\mirra.exe -ForbidImports mfplat.dll
 .EXAMPLE
-    .\scripts\verify-build-env.ps1 -PeOnly -BinaryPath dist\mirra-v0.0.1-windows-x64.exe -ForbidImports mfplat.dll
+    .\scripts\verify-build-env.ps1 -PeOnly -BinaryPath dist\Mirra\mirra.exe -ForbidImports mfplat.dll
 #>
 [CmdletBinding()]
 param(
@@ -95,7 +95,8 @@ function Assert-BuildEnvironment {
         $isccPath = if ($isccCmd) { $isccCmd.Source } else {
             @(
                 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-                "C:\Program Files\Inno Setup 6\ISCC.exe"
+                "C:\Program Files\Inno Setup 6\ISCC.exe",
+                (Join-Path $PSScriptRoot "..\.tools\inno\ISCC.exe")
             ) | Where-Object { Test-Path $_ } | Select-Object -First 1
         }
         if (-not $isccPath) {

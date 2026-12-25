@@ -54,7 +54,7 @@ SignedUninstaller=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "addtopath"; Description: "Add &Mirra CLI (mirra.exe) to current user PATH"; GroupDescription: "Developer tools:"; Flags: unchecked
 
 [Files]
@@ -63,6 +63,8 @@ Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\mirra_ffmpeg.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Mirra"; Filename: "{app}\mirra.exe"; Comment: "Control an iPhone from this PC"
@@ -70,7 +72,7 @@ Name: "{group}\Uninstall Mirra"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\Mirra"; Filename: "{app}\mirra.exe"; Tasks: desktopicon; Comment: "Control an iPhone from this PC"
 
 [Run]
-Filename: "{app}\mirra.exe"; Description: "Launch Mirra Control Hub now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\mirra.exe"; Description: "Launch Mirra now"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const

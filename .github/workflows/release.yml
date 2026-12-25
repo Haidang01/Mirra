@@ -149,7 +149,6 @@ jobs:
           path: |
             dist/Mirra-${{ steps.check_version.outputs.tag }}-windows-x64-setup.exe
             dist/Mirra-${{ steps.check_version.outputs.tag }}-windows-x64-portable.zip
-            dist/mirra-${{ steps.check_version.outputs.tag }}-windows-x64.exe
             dist/SHA256SUMS.txt
             dist/RELEASE_NOTES.md
             dist/sbom.cdx.json
@@ -239,7 +238,6 @@ jobs:
           files: |
             dist/Mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64-setup.exe
             dist/Mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64-portable.zip
-            dist/mirra-${{ needs.build-and-validate.outputs.release_tag }}-windows-x64.exe
             dist/SHA256SUMS.txt
             dist/sbom.cdx.json
             dist/artifact-manifest.json
