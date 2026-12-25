@@ -64,9 +64,6 @@ cd "$BUILD"
 grep -E '^#define (CONFIG_GPL|CONFIG_NONFREE|HAVE_X86ASM|HAVE_AVX2_EXTERNAL|CONFIG_D3D11VA|FFMPEG_LICENSE)' config.h
 grep -E '^#define CONFIG_HEVC_(DECODER|D3D11VA2_HWACCEL)' config_components.h
 
-# The compiler package used on GitHub calls its make mingw32-make
-MAKE=(make)
-command -v make >/dev/null || MAKE=(mingw32-make SHELL=/usr/bin/sh)
-"${MAKE[@]}" -j"$JOBS"
-"${MAKE[@]}" install
+make -j"$JOBS"
+make install
 ls -la "$PREFIX/lib"

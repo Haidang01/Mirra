@@ -49,6 +49,9 @@ $env:MIRRA_GCC_WIN = Split-Path -Parent $gcc.Source
 $build = @(
     'set -euo pipefail'
     'export PATH="/usr/bin:$PATH" MINGW_BIN="$(cygpath -u "$MIRRA_GCC_WIN")"'
+    '# Another make on the runner cannot read paths like /d/a, which configure writes.'
+    'pacman -Sy --needed --noconfirm make'
+    '[ "$(PATH="$MINGW_BIN:$PATH" command -v make)" = /usr/bin/make ]'
     'cd "$(cygpath -u "$MIRRA_ROOT_WIN")"'
     'tar -xJf "$(cygpath -u "$MIRRA_SOURCE_WIN")" -C .tools/ffmpeg-src'
     'bash scripts/build-ffmpeg-libs.sh'
