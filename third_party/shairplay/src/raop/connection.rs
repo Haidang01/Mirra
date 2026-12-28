@@ -173,6 +173,10 @@ fn new_raop_connection(
         #[cfg(feature = "video")]
         phone_key: None,
         #[cfg(feature = "video")]
+        phone_model: None,
+        #[cfg(feature = "video")]
+        phone_facts: Default::default(),
+        #[cfg(feature = "video")]
         video_task: None,
         #[cfg(feature = "hls")]
         hls_state: crate::raop::hls::HlsState::new(),

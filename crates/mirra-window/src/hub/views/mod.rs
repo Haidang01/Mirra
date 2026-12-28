@@ -2,8 +2,11 @@ mod devices;
 mod doctor;
 mod files;
 mod home;
+mod notification_apps;
+mod phone_card;
 mod settings;
 mod share;
+mod update;
 
 use crate::hub::model::{
     FileBridgeUiState, HubDoctorSummary, HubMirrorRequest, HubTab, MergedDevice, SpotLesson,
@@ -22,7 +25,9 @@ use egui::{
 };
 use files::{draw_ios_files_tab, format_active_drop_destination};
 use home::draw_home_tab;
+use mirra_core::update::Update;
 use mirra_core::{AirPlayLink, HardwareButton, MirraConfig, ResolvedLanguage, ShareView};
+use notification_apps::draw_notification_apps_tab;
 pub(crate) use settings::configure_vietnamese_fonts;
 use settings::draw_ios_settings_tab;
 use share::draw_share_tab;
@@ -48,6 +53,8 @@ pub(crate) fn draw_ios_control_hub(
     files_state: &mut FileBridgeUiState,
     share: &ShareView,
     lesson: SpotLesson,
+    // And whether Mirra installs it by itself.
+    update: (&Update, bool),
     audio_devices: &[String],
     config: &mut MirraConfig,
     intents: &mut Vec<UiIntent>,
@@ -254,6 +261,7 @@ pub(crate) fn draw_ios_control_hub(
                                     recovery_note,
                                     connect_error,
                                     can_retry_wifi,
+                                    update,
                                     config,
                                     intents,
                                 ),
@@ -292,11 +300,15 @@ pub(crate) fn draw_ios_control_hub(
                                     busy_label.is_some(),
                                     intents,
                                 ),
+                                HubTab::NotificationApps => {
+                                    draw_notification_apps_tab(ui, pal, lang, config, intents)
+                                }
                                 HubTab::Settings => draw_ios_settings_tab(
                                     ui,
                                     pal,
                                     lang,
                                     lesson,
+                                    update,
                                     audio_devices,
                                     config,
                                     intents,

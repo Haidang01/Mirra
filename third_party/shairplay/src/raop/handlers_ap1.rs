@@ -57,6 +57,11 @@ pub(crate) struct RaopConnection {
     /// The key that this phone proved to own; only valid while `pin_verified`.
     #[cfg(feature = "video")]
     pub(crate) phone_key: Option<[u8; 32]>,
+    /// What the phone says it is, for example `iPhone15,3`.
+    #[cfg(feature = "video")]
+    pub(crate) phone_model: Option<String>,
+    #[cfg(feature = "video")]
+    pub(crate) phone_facts: crate::raop::video::PhoneFacts,
     /// The mirroring stream; it ends together with the connection that started it.
     #[cfg(feature = "video")]
     pub(crate) video_task: Option<crate::raop::screen_pin::TaskGuard>,

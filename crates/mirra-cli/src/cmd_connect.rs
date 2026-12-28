@@ -158,7 +158,8 @@ pub(crate) fn run_demo_session(
             enable_clipboard_sync: config.enable_clipboard_sync,
             default_height: config.default_phone_height,
             always_on_top: config.default_always_on_top,
-            glass_frame: config.ui_glass,
+            phone_model: config.phone_model.clone(),
+            phone_color: config.phone_color.clone(),
             present_policy: mirra_window::scheduler::PresentModePolicy::from_profile(
                 config.streaming_profile,
             ),
@@ -243,6 +244,7 @@ pub(crate) fn run_device_mirror(
             ..Default::default()
         };
         let airplay_tel = telemetry.clone();
+        crate::firewall::wait_for_answer(config.airplay_rtsp_port);
         let receiver = AirPlayReceiver::new(airplay_cfg)
             .with_video_sink(frame_tx, airplay_tel)
             .with_audio_controller(audio_ctrl);
@@ -293,7 +295,8 @@ pub(crate) fn run_device_mirror(
                 enable_clipboard_sync: bluetooth && config.enable_clipboard_sync,
                 default_height: config.default_phone_height,
                 always_on_top: config.default_always_on_top,
-                glass_frame: config.ui_glass,
+                phone_model: config.phone_model.clone(),
+                phone_color: config.phone_color.clone(),
                 present_policy: mirra_window::scheduler::PresentModePolicy::from_profile(
                     config.streaming_profile,
                 ),
@@ -578,7 +581,8 @@ pub(crate) fn run_device_mirror(
             enable_clipboard_sync: config.enable_clipboard_sync,
             default_height: config.default_phone_height,
             always_on_top: config.default_always_on_top,
-            glass_frame: config.ui_glass,
+            phone_model: config.phone_model.clone(),
+            phone_color: config.phone_color.clone(),
             present_policy: mirra_window::scheduler::PresentModePolicy::from_profile(
                 config.streaming_profile,
             ),
@@ -663,7 +667,8 @@ pub(crate) fn launch_coredevice_window(
             enable_clipboard_sync: config.enable_clipboard_sync,
             default_height: config.default_phone_height,
             always_on_top: config.default_always_on_top,
-            glass_frame: config.ui_glass,
+            phone_model: config.phone_model.clone(),
+            phone_color: config.phone_color.clone(),
             present_policy: mirra_window::scheduler::PresentModePolicy::from_profile(
                 config.streaming_profile,
             ),

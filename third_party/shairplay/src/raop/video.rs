@@ -35,10 +35,24 @@ pub struct VideoPacket {
     pub payload: Bytes,
 }
 
+/// What a phone says about itself, besides its model.
+#[derive(Clone, Default)]
+pub struct PhoneFacts {
+    /// The name its user gave it.
+    pub name: Option<String>,
+    pub os_version: Option<String>,
+    pub os_build: Option<String>,
+    pub address: Option<std::net::IpAddr>,
+}
+
 /// Factory for creating video sessions. Implement this to receive video data.
 pub trait VideoHandler: Send + Sync + 'static {
     /// Called right before `video_init` with the key of a phone that entered the PIN.
     fn phone_verified(&self, _public_key: &[u8; 32]) {}
+    /// Called right before `video_init` with what the phone is, for example `iPhone15,3`.
+    fn phone_model(&self, _model: Option<&str>) {}
+    /// Called right after `phone_model`.
+    fn phone_facts(&self, _facts: PhoneFacts) {}
     /// Called when a new video stream is established.
     fn video_init(&self) -> Box<dyn VideoSession>;
 }

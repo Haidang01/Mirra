@@ -5,8 +5,21 @@ struct Uniforms {
     hover_close: f32,
     body_rect: vec4<f32>,    // (x0, y0, x1, y1)
     screen_rect: vec4<f32>,  // (x0, y0, x1, y1)
-    flags: vec4<f32>,        // x = premultiplied_alpha, y = glass_frame (0=titanium, 1=glass), z = hover_btn (0=none,1=vol+,2=vol-,3=pwr,4=mute), w = pressed_btn
+    flags: vec4<f32>,        // x = premultiplied_alpha, y = unused, z = hover_btn (0=none,1=vol+,2=vol-,3=pwr,4=mute), w = pressed_btn
     extra: vec4<f32>,        // x = orient_mode (0=portrait, 1=landscape_left, 2=landscape_right), y = video_is_landscape (0/1), z = is_limited_range (0=420f full, 1=420v limited), w = LCD stripes (0=off, 1=RGB, -1=BGR)
+    metal: vec4<f32>,        // xyz = sRGB color of the frame, w = finish (0=satin, 1=polished, 2=brushed)
+    shape: vec4<f32>,        // x = screen corner radius / screen width, y = window length per mm, z = earpiece (0=top edge, 1=notch, 2=above the screen, with a Home button below), w = has a mute switch
+    left_top: vec4<f32>,     // start and end of the mute switch or Action button, then of volume up
+    left_right: vec4<f32>,   // start and end of volume down, then of the side button
+    lines: vec4<f32>,        // start and end of Camera Control (0 = none), then the two antenna lines
+    // Only for the phone seen from all sides (turned.wgsl). Places and lengths are in mm.
+    turn: vec4<f32>,         // turned to the right and down in radians, z = 0 flat to 1 solid, w = zoom
+    glass: vec4<f32>,        // xyz = sRGB color of the back, w = thickness of the phone
+    plateau: vec4<f32>,      // center and half the size of the raised part around the cameras
+    bump: vec4<f32>,         // x = corner radius and y = height of that part, z = radius and w = height of the lenses
+    lens_a: vec4<f32>,       // two lenses
+    lens_b: vec4<f32>,       // the third lens, then the flash
+    small: vec4<f32>,        // LiDAR scanner, then the microphone
 };
 
 @group(0) @binding(0) var t_rgba: texture_2d<f32>;
@@ -79,78 +92,73 @@ fn bump(d: f32, width: f32) -> f32 {
     return exp(-t * t);
 }
 
-// Precision-machined 3D brushed Titanium side button shader.
-// Returns vec4(linear_rgb, coverage_alpha).
-fn render_side_button(
+// Light that falls on the frame at a place that faces `n`, from the top left of the window however
+// the phone is turned: 1 towards the light, -1 away from it.
+fn facing_light(n: vec2<f32>) -> f32 {
+    var seen = n;
+    if (u.extra.x > 0.5 && u.extra.x < 1.5) {
+        seen = vec2<f32>(n.y, -n.x);
+    } else if (u.extra.x >= 1.5) {
+        seen = vec2<f32>(-n.y, n.x);
+    }
+    return dot(seen, vec2<f32>(-0.5145, -0.8575));
+}
+
+// sRGB color of the metal, seen from the front. `across` runs from 0 at the outer edge to 1 at the
+// glass, `along` is the place on the edge in mm.
+fn metal_color(n: vec2<f32>, across: f32, along: f32) -> vec3<f32> {
+    let facing = facing_light(n);
+    let lit = 0.5 + 0.5 * facing;
+    // The edge is rounded: its outermost part turns away, the part next to it catches the light.
+    let turn = smoothstep(-0.12, 0.30, across);
+    var shade = (0.74 + 0.24 * facing) * mix(0.62, 1.0, turn);
+    var shine = 0.13 * (0.35 + 0.65 * lit) * bump(across - 0.36, 0.26);
+    if (u.metal.w > 1.5) {
+        let grain = fract(sin(floor(along * 7.0) * 12.9898) * 43758.5453) - 0.5;
+        shade = shade * (1.0 + 0.04 * grain);
+        shine = shine * 0.8;
+    } else if (u.metal.w > 0.5) {
+        // Polished metal mirrors the room: a bright band next to a dark one.
+        shade = shade * (0.92 + 0.36 * bump(across - 0.34, 0.20) - 0.30 * bump(across - 0.70, 0.16));
+        shine = 0.30 * (0.30 + 0.70 * lit) * bump(across - 0.34, 0.17);
+    }
+    // Where the metal meets the glass.
+    shade = shade * mix(1.0, 0.45, smoothstep(0.80, 1.0, across));
+    return clamp(u.metal.rgb * shade + vec3<f32>(shine), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// A button on the edge, as straight-alpha sRGB. `edge_x` is where the body ends, `side` is -1.0 on
+// the left and 1.0 on the right.
+fn side_button(
     p: vec2<f32>,
-    body_edge_x: f32,
-    center_y: f32,
-    half_h: f32,
-    protrude: f32,
-    is_left: bool,
-    is_mute: bool,
-    hovered: bool,
-    pressed: bool,
-    aa: f32,
+    edge_x: f32,
+    side: f32,
+    span: vec2<f32>,
+    rise_mm: f32,
+    is_hovered: bool,
+    is_pressed: bool,
+    px: f32,
 ) -> vec4<f32> {
-    let eff_protrude = select(protrude, max(protrude - 0.0020, 0.0014), pressed);
-    // Tuck inner half inside the titanium body rail so the button emerges cleanly from the frame
-    let tuck = 0.0042;
-    let half_w = (eff_protrude + tuck) * 0.5;
-    let cx = select(
-        body_edge_x + (eff_protrude - tuck) * 0.5,
-        body_edge_x - (eff_protrude - tuck) * 0.5,
-        is_left,
-    );
-    let corner_r = min(0.0023, eff_protrude * 0.58);
-    let d = sd_rounded_box(p, vec2<f32>(cx, center_y), vec2<f32>(half_w, half_h), corner_r);
-    let mask = 1.0 - smoothstep(-aa, aa, d);
+    let mm = u.shape.y;
+    let rise = select(rise_mm, rise_mm * 0.45, is_pressed) * mm;
+    let root = 0.6 * mm;
+    let half_size = vec2<f32>((rise + root) * 0.5, (span.y - span.x) * 0.5);
+    let center = vec2<f32>(edge_x + side * (rise - root) * 0.5, (span.x + span.y) * 0.5);
+    let d = sd_rounded_box(p, center, half_size, min(0.35 * mm, half_size.x));
+    let mask = 1.0 - smoothstep(-px * 0.75, px * 0.75, d);
     if (mask <= 0.001) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return vec4<f32>(0.0);
     }
-
-    // Local coordinates: u_out in [0=frame seam .. 1=outer tip], v_len in [-1=top .. +1=bottom]
-    let u_out = select(
-        clamp((p.x - body_edge_x) / max(eff_protrude, 0.001), 0.0, 1.0),
-        clamp((body_edge_x - p.x) / max(eff_protrude, 0.001), 0.0, 1.0),
-        is_left,
-    );
-    let v_len = clamp((p.y - center_y) / max(half_h, 0.001), -1.0, 1.0);
-
-    // Base brushed Titanium vertical gradient (lit subtly from above)
-    var srgb = mix(vec3<f32>(0.37, 0.38, 0.41), vec3<f32>(0.19, 0.20, 0.22), v_len * 0.5 + 0.5);
-
-    // 3D cylindrical horizontal profile: dark contact seam -> polished metallic ridge -> crisp outer edge
-    let seam_ao = mix(0.42, 1.0, smoothstep(0.0, 0.28, u_out));
-    let t_ridge = (u_out - 0.58) / 0.26;
-    let ridge_spec = exp(-(t_ridge * t_ridge)) * 0.22;
-    let outer_rim = mix(1.0, 0.68, smoothstep(0.76, 1.0, u_out));
-
-    // Machined top & bottom chamfer specular highlights
-    let t_top = (v_len + 0.80) / 0.15;
-    let t_bot = (v_len - 0.82) / 0.14;
-    let top_chamfer = exp(-(t_top * t_top)) * 0.36 * smoothstep(0.10, 0.65, u_out);
-    let bot_chamfer = exp(-(t_bot * t_bot)) * 0.11 * smoothstep(0.15, 0.70, u_out);
-    let bot_shadow = mix(1.0, 0.62, smoothstep(0.84, 1.0, v_len));
-
-    srgb = (srgb * seam_ao + vec3<f32>(ridge_spec + top_chamfer + bot_chamfer)) * outer_rim * bot_shadow;
-
-    // Subtle tactile center groove on Mute / Action switch
-    if (is_mute) {
-        let t_grv = v_len / 0.16;
-        let groove = exp(-(t_grv * t_grv)) * 0.20 * smoothstep(0.35, 0.85, u_out);
-        srgb = srgb * (1.0 - groove);
+    // 0 at the tip of the button.
+    let across = clamp((edge_x + side * rise - p.x) * side / (1.3 * mm), 0.0, 0.8);
+    var color = metal_color(vec2<f32>(side, 0.0), across, p.y / mm);
+    // Its ends are rounded as well.
+    let to_end = half_size.y - abs(p.y - center.y);
+    color = color * mix(0.60, 1.0, smoothstep(0.0, 0.7 * mm, to_end));
+    if (is_hovered) {
+        color = color + (vec3<f32>(1.0) - color) * 0.28;
     }
-
-    // Refined hover glint & tactile press darkening
-    if (hovered) {
-        srgb = srgb + vec3<f32>(0.13, 0.14, 0.17);
-    }
-    if (pressed) {
-        srgb = srgb * 0.84;
-    }
-
-    return vec4<f32>(to_output_rgb(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0))), mask);
+    return vec4<f32>(color, mask);
 }
 
 // Width of the filter across the LCD stripes, relative to a whole pixel.
@@ -251,60 +259,61 @@ fn video_uv(screen_uv: vec2<f32>) -> vec2<f32> {
     return screen_uv;
 }
 
-// Glass around the screen, as straight-alpha sRGB. The desktop shows through it, and it bends the
-// edge of the screen into itself the way a rounded pane of glass does.
-fn glass_frame(
-    p: vec2<f32>,
-    aspect: f32,
-    d_screen: f32,
-    d_body: f32,
-    n: vec2<f32>,
-    px: f32,
-) -> vec4<f32> {
-    // 0 at the screen, 1 at the outer edge.
-    let across = clamp(d_screen / max(d_screen - d_body, 0.0001), 0.0, 1.0);
+// The front of the phone around its screen, as straight-alpha sRGB.
+fn phone_front(p: vec2<f32>, center: vec2<f32>, half_size: vec2<f32>, radius: f32, px: f32) -> vec4<f32> {
+    let mm = u.shape.y;
+    let d = sd_rounded_box(p, center, half_size, radius);
+    let edge = px * 0.75;
+    let mask = 1.0 - smoothstep(-edge, edge, d);
+    if (mask <= 0.001) {
+        return vec4<f32>(0.0);
+    }
+    let n = rounded_box_normal(p, center, half_size, radius);
+    // At least three pixels, or a small phone would lose its frame.
+    let rim = max(1.05 * mm, px * 3.0);
+    let from_edge = max(-d, 0.0);
 
-    // The further out, the deeper into the screen the glass looks. The samples blur mostly
-    // along the edge, or lines of text would show up as stripes.
-    let depth = d_screen + mix(0.006, 0.060, across * across);
-    let along = vec2<f32>(-n.y, n.x);
-    var bent = vec3<f32>(0.0);
-    for (var i = -1; i <= 1; i = i + 1) {
-        for (var j = -3; j <= 3; j = j + 1) {
-            // Shifted per row, so that no two samples lie on the same line of text.
-            let at = p - n * (depth + f32(i) * 0.007) + along * (f32(j) + f32(i) / 3.0) * 0.0093;
-            let p_uv = vec2<f32>(at.x / aspect, at.y);
-            let s = (p_uv - u.screen_rect.xy) / (u.screen_rect.zw - u.screen_rect.xy);
-            let uv = video_uv(clamp(s, vec2<f32>(0.0), vec2<f32>(1.0)));
-            bent = bent + sample_video_srgb(uv, vec2<f32>(0.0), 0.0);
+    // Black glass. Its rounded edge catches a little light.
+    var color = vec3<f32>(0.012, 0.012, 0.014);
+    let glint = bump(from_edge - rim - 0.30 * mm, max(0.16 * mm, px * 0.6));
+    color = color + vec3<f32>((0.05 + 0.10 * max(facing_light(n), 0.0)) * glint);
+
+    if (u.shape.z < 0.5) {
+        // Earpiece: a slit between the metal and the glass.
+        let at = vec2<f32>(center.x, center.y - half_size.y + rim + 0.34 * mm);
+        let slit = sd_rounded_box(p, at, vec2<f32>(6.0, 0.27) * mm, 0.27 * mm);
+        color = mix(color, vec3<f32>(0.13, 0.13, 0.14), 1.0 - smoothstep(-edge, edge, slit));
+    } else if (u.shape.z > 1.5) {
+        let ear = vec2<f32>(center.x, (u.body_rect.y + u.screen_rect.y) * 0.5);
+        let slit = sd_rounded_box(p, ear, vec2<f32>(4.6, 0.65) * mm, 0.65 * mm);
+        color = mix(color, vec3<f32>(0.12, 0.12, 0.13), 1.0 - smoothstep(-edge, edge, slit));
+        let home = vec2<f32>(center.x, (u.body_rect.w + u.screen_rect.w) * 0.5);
+        let ring = abs(length(p - home) - 5.3 * mm) - 0.22 * mm;
+        let lit = 0.24 + 0.10 * facing_light(normalize(p - home + vec2<f32>(0.00001, 0.0)));
+        color = mix(color, vec3<f32>(lit), 1.0 - smoothstep(-edge, edge, ring));
+    }
+
+    let on_metal = 1.0 - smoothstep(rim - edge, rim + edge, from_edge);
+    if (on_metal > 0.001) {
+        let along = select(p.y, p.x, abs(n.y) > abs(n.x)) / mm;
+        var metal = metal_color(n, clamp(from_edge / rim, 0.0, 1.0), along);
+        if (abs(n.x) > 0.99) {
+            // Plastic between the parts of the frame, which is an antenna.
+            let line = max(0.45 * mm, px * 0.6);
+            let antenna = max(bump(p.y - u.lines.z, line), bump(p.y - u.lines.w, line));
+            let grey = dot(metal, vec3<f32>(0.30, 0.59, 0.11));
+            let plastic = mix(metal, vec3<f32>(grey), 0.5) * select(1.45, 0.70, grey > 0.35);
+            metal = mix(metal, plastic, antenna * 0.8);
+            // Camera Control does not stand out, it only shows as a darker and smoother part.
+            if (u.lines.y > 0.0 && n.x > 0.0) {
+                let past = abs(p.y - (u.lines.x + u.lines.y) * 0.5) - (u.lines.y - u.lines.x) * 0.5;
+                metal = metal * mix(0.72, 1.0, smoothstep(-edge, edge, past));
+                metal = metal * (1.0 - 0.45 * bump(past, max(0.2 * mm, px * 0.6)));
+            }
         }
+        color = mix(color, metal, on_metal);
     }
-    bent = bent / 21.0;
-    if (u.is_nv12 < 0.5) {
-        bent = linear_to_srgb(bent);
-    }
-
-    var glass = vec4<f32>(mix(vec3<f32>(0.10, 0.11, 0.14), bent, 0.62), 0.66);
-
-    // Light from the top left of the window, whichever way the phone is turned.
-    var light = vec2<f32>(-0.7071, -0.7071);
-    if (u.extra.x > 0.5 && u.extra.x < 1.5) {
-        light = vec2<f32>(0.7071, -0.7071);
-    } else if (u.extra.x >= 1.5) {
-        light = vec2<f32>(-0.7071, 0.7071);
-    }
-    let facing = dot(n, light);
-    let lit = max(facing, 0.0) * max(facing, 0.0);
-    let back = max(-facing, 0.0) * max(-facing, 0.0);
-    let line = max(px * 0.85, 0.0012);
-    let white = vec3<f32>(1.0);
-
-    // Body sheen, then a dark seam that keeps the screen's edge crisp, then the bright rim.
-    glass = over(glass, vec4<f32>(white, 0.05 + 0.10 * lit * across));
-    glass = over(glass, vec4<f32>(vec3<f32>(0.0), 0.55 * bump(d_screen, line * 1.4)));
-    glass = over(glass, vec4<f32>(white, (0.05 + 0.22 * back) * bump(d_screen - line * 2.6, line)));
-    let rim = 0.26 + 0.62 * lit + 0.34 * back;
-    return over(glass, vec4<f32>(white, rim * bump(d_body + line * 1.3, line)));
+    return vec4<f32>(color, mask);
 }
 
 @vertex
@@ -361,11 +370,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         (u.screen_rect.z - u.screen_rect.x) * 0.5 * chassis_aspect,
         (u.screen_rect.w - u.screen_rect.y) * 0.5,
     );
-    let s_radius = s_half.x * 0.255;
+    let s_radius = s_half.x * 2.0 * u.shape.x;
     let d_screen = sd_rounded_box(p, s_center, s_half, s_radius);
-
-    // Anti-aliasing width (~1.1px)
-    let aa = 0.0020;
 
     // Sample video texture helper coordinates (used only inside screen pixels)
     let screen_uv_raw = (p_uv - u.screen_rect.xy) / (u.screen_rect.zw - u.screen_rect.xy);
@@ -373,6 +379,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let tex_uv = video_uv(screen_uv);
     // One window pixel in `p` units.
     let px = fwidth(p.x);
+    // Half the width of a smooth edge.
+    let aa = px * 0.75;
     var uv_per_px = fwidth(screen_uv_raw);
     if (u.extra.y > 0.5 && orient > 0.5) {
         uv_per_px = uv_per_px.yx;
@@ -381,7 +389,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let stripes = select(0.0, u.extra.w, (u.extra.y > 0.5) == is_land);
 
     // Fast-path early exit (~85% of window pixels lie strictly inside the OLED screen):
-    // skips 4 side-button SDFs, drop shadow, titanium rim, antenna lines, and speaker slit.
+    // skips 4 side-button SDFs, drop shadow, metal rim, antenna lines, and speaker slit.
     // Even when hovering the close badge (`hover_close > 0.01`), only the tiny top-right
     // corner bounding box needs the full shader pass!
     let in_close_badge_box = u.hover_close > 0.01
@@ -402,100 +410,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         (u.body_rect.z - u.body_rect.x) * 0.5 * chassis_aspect,
         (u.body_rect.w - u.body_rect.y) * 0.5,
     );
-    let b_radius = s_radius + (b_half.x - s_half.x);
+    // The edges run parallel to each other, except where the screen has square corners.
+    let b_radius = select(s_radius + (b_half.x - s_half.x), 10.0 * u.shape.y, s_radius <= 0.0);
     let d_body = sd_rounded_box(p, b_center, b_half, b_radius);
 
-    // Precision-machined slim side buttons (real iPhone Pro proportions, ~3.5px protrusion)
-    let body_left_x = u.body_rect.x * chassis_aspect;
-    let body_right_x = u.body_rect.z * chassis_aspect;
-
+    let left_x = u.body_rect.x * chassis_aspect;
+    let right_x = u.body_rect.z * chassis_aspect;
     let hov = u.flags.z;
     let prs = u.flags.w;
-    let aa_btn = 0.0014;
+    let mute_rise = select(0.62, 0.50, u.shape.w > 0.5);
 
-    let btn_mute   = render_side_button(p, body_left_x,  0.188, 0.0145, 0.0038, true,  true,  hov > 3.5 && hov < 4.5, prs > 3.5 && prs < 4.5, aa_btn);
-    let btn_vol_up = render_side_button(p, body_left_x,  0.258, 0.0315, 0.0044, true,  false, hov > 0.5 && hov < 1.5, prs > 0.5 && prs < 1.5, aa_btn);
-    let btn_vol_dn = render_side_button(p, body_left_x,  0.340, 0.0315, 0.0044, true,  false, hov > 1.5 && hov < 2.5, prs > 1.5 && prs < 2.5, aa_btn);
-    let btn_power  = render_side_button(p, body_right_x, 0.296, 0.0490, 0.0044, false, false, hov > 2.5 && hov < 3.5, prs > 2.5 && prs < 3.5, aa_btn);
+    // 1. Soft shadow, darker close to the phone. It ends before the window does.
+    let away = clamp(d_body / (2.5 * u.shape.y), 0.0, 1.0);
+    var frame = vec4<f32>(0.0, 0.0, 0.0, 0.34 * (1.0 - away) * (1.0 - away));
 
-    // 1. Soft drop shadow around phone silhouette
-    let shadow_alpha = smoothstep(0.018, 0.0, d_body) * 0.30;
-    var out_rgb = vec3<f32>(0.0, 0.0, 0.0);
-    var out_a = shadow_alpha;
+    // 2. Buttons, which come out from under the metal
+    frame = over(frame, side_button(p, left_x, -1.0, u.left_top.xy, mute_rise, hov > 3.5, prs > 3.5, px));
+    frame = over(frame, side_button(p, left_x, -1.0, u.left_top.zw, 0.62, hov > 0.5 && hov < 1.5, prs > 0.5 && prs < 1.5, px));
+    frame = over(frame, side_button(p, left_x, -1.0, u.left_right.xy, 0.62, hov > 1.5 && hov < 2.5, prs > 1.5 && prs < 2.5, px));
+    frame = over(frame, side_button(p, right_x, 1.0, u.left_right.zw, 0.62, hov > 2.5 && hov < 3.5, prs > 2.5 && prs < 3.5, px));
 
-    let is_glass = u.flags.y > 0.5;
-    if (is_glass) {
-        let edge = px * 0.75;
-        let inside = 1.0 - smoothstep(-edge, edge, d_body);
-        let pressed_dim = select(1.0, 0.55, prs > 0.5);
-        let btn_mask = max(max(btn_mute.a, btn_vol_up.a), max(btn_vol_dn.a, btn_power.a));
-        let is_hot = (hov > 3.5 && btn_mute.a > 0.001)
-            || (hov > 0.5 && hov < 1.5 && btn_vol_up.a > 0.001)
-            || (hov > 1.5 && hov < 2.5 && btn_vol_dn.a > 0.001)
-            || (hov > 2.5 && hov < 3.5 && btn_power.a > 0.001);
-        let btn = vec4<f32>(select(vec3<f32>(0.58, 0.61, 0.68), vec3<f32>(0.86, 0.89, 0.95) * pressed_dim, is_hot), btn_mask * 0.78);
-        var frame = over(vec4<f32>(0.0, 0.0, 0.0, shadow_alpha * 0.8), btn);
-        if (inside > 0.001) {
-            let n = rounded_box_normal(p, b_center, b_half, b_radius);
-            let glass = glass_frame(p, chassis_aspect, max(d_screen, 0.0), min(d_body, 0.0), n, px);
-            // Premultiplied mix, so nothing outside shows under the glass.
-            let a = mix(frame.a, glass.a, inside);
-            let rgb = mix(frame.rgb * frame.a, glass.rgb * glass.a, inside);
-            frame = vec4<f32>(rgb / max(a, 0.0001), a);
-        }
-        out_rgb = to_output_rgb(frame.rgb);
-        out_a = frame.a;
-    }
-
-    // 2. Side hardware buttons (drawn behind titanium rail so inner seam tucks cleanly into frame)
-    if (!is_glass && btn_mute.a > 0.001) {
-        out_rgb = mix(out_rgb, btn_mute.rgb, btn_mute.a);
-        out_a = max(out_a, btn_mute.a);
-    }
-    if (!is_glass && btn_vol_up.a > 0.001) {
-        out_rgb = mix(out_rgb, btn_vol_up.rgb, btn_vol_up.a);
-        out_a = max(out_a, btn_vol_up.a);
-    }
-    if (!is_glass && btn_vol_dn.a > 0.001) {
-        out_rgb = mix(out_rgb, btn_vol_dn.rgb, btn_vol_dn.a);
-        out_a = max(out_a, btn_vol_dn.a);
-    }
-    if (!is_glass && btn_power.a > 0.001) {
-        out_rgb = mix(out_rgb, btn_power.rgb, btn_power.a);
-        out_a = max(out_a, btn_power.a);
-    }
-
-    // 3. Outer Space-Black Titanium rail + antenna bands + inner black OLED bezel
-    let body_mask = 1.0 - smoothstep(-aa, aa, d_body);
-    if (!is_glass && body_mask > 0.001) {
-        // Metallic titanium band along the outer 0.0090 of the phone body
-        let rim_factor = smoothstep(-0.0092, -0.0012, d_body);
-        let grad = 0.5 + 0.5 * sin((p_uv.x * 3.0 + p_uv.y * 2.2) * 3.14159);
-        var titanium_srgb = mix(vec3<f32>(0.22, 0.23, 0.25), vec3<f32>(0.44, 0.46, 0.50), grad * 0.78);
-        // Subtle authentic iPhone Pro antenna resin lines on side rails
-        let near_side = step(0.15, abs(p_uv.x - 0.5));
-        let t_ant_top = (p_uv.y - 0.095) / 0.0016;
-        let t_ant_bot = (p_uv.y - 0.905) / 0.0016;
-        let ant_top = exp(-(t_ant_top * t_ant_top));
-        let ant_bot = exp(-(t_ant_bot * t_ant_bot));
-        let ant_mask = max(ant_top, ant_bot) * near_side * rim_factor;
-        titanium_srgb = mix(titanium_srgb, vec3<f32>(0.11, 0.115, 0.125), ant_mask * 0.75);
-
-        // Subtle crisp outer highlight ring
-        let highlight = smoothstep(-0.0040, -0.0018, d_body) * (1.0 - smoothstep(-0.0018, 0.0, d_body));
-        let bezel_srgb = vec3<f32>(0.026, 0.028, 0.032);
-        var chassis_srgb = mix(bezel_srgb, titanium_srgb, rim_factor) + vec3<f32>(highlight * 0.17);
-
-        // Sleek recessed earpiece speaker slit centered in the top bezel
-        let spk_y = (u.body_rect.y + u.screen_rect.y) * 0.5 + 0.0010;
-        let d_spk = sd_rounded_box(p, vec2<f32>(b_center.x, spk_y), vec2<f32>(0.036, 0.0017), 0.0014);
-        let spk_mask = 1.0 - smoothstep(-0.0009, 0.0009, d_spk);
-        chassis_srgb = mix(chassis_srgb, vec3<f32>(0.11, 0.12, 0.13), spk_mask * 0.85);
-
-        let chassis_lin = to_output_rgb(chassis_srgb);
-        out_rgb = mix(out_rgb, chassis_lin, body_mask);
-        out_a = max(out_a, body_mask);
-    }
+    // 3. Metal and black glass
+    frame = over(frame, phone_front(p, b_center, b_half, b_radius, px));
+    var out_rgb = to_output_rgb(frame.rgb);
+    var out_a = frame.a;
 
     // 4. Inner OLED screen (anti-aliased rounded cutout; sample video only for screen pixels)
     let screen_mask = 1.0 - smoothstep(-aa, aa, d_screen);

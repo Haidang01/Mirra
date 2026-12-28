@@ -1,4 +1,4 @@
-use mirra_core::{Point, ResolvedLanguage, ScreenSize};
+use mirra_core::{Earpiece, PhoneModel, Point, ResolvedLanguage, ScreenSize};
 use winit::window::ResizeDirection;
 
 /// Display orientation of the floating iPhone Pro chassis.
@@ -65,7 +65,7 @@ impl PhoneOrientation {
 
 /// Shared normalized `[0..1]` canonical portrait layout geometry for the floating iPhone Pro chassis.
 /// Used identically by both the WGSL SDF shader (`gpu.rs`) and mouse hit-testing (`lib.rs`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhoneFrameLayout {
     /// Outer metallic chassis bounds in canonical portrait UV `[0..1]`.
     pub body_x0: f32,
@@ -77,7 +77,23 @@ pub struct PhoneFrameLayout {
     pub screen_x1: f32,
     pub screen_y0: f32,
     pub screen_y1: f32,
+    /// Corner radius relative to the width of the screen.
+    pub screen_radius: f32,
+    /// Window length that a millimeter of the phone takes, where the window is 1 long.
+    pub per_mm: f32,
+    /// Start and end of the buttons in canonical portrait UV: mute, volume up, volume down.
+    pub left: [(f32, f32); 3],
+    pub side_button: (f32, f32),
+    pub camera_control: Option<(f32, f32)>,
+    pub antennas: (f32, f32),
+    pub has_home_button: bool,
 }
+
+/// The shader draws the ring at the same place.
+const HOME_RADIUS_MM: f32 = 5.5;
+
+/// Room around the phone for its buttons and shadow, in millimeters.
+const MARGIN: (f32, f32) = (3.0, 2.6);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChassisHit {
@@ -91,6 +107,8 @@ pub enum ChassisHit {
     VolumeDown,
     /// Power / Lock hardware button.
     PowerLock,
+    /// Round Home button below the screen of an iPhone SE.
+    HomeButton,
     /// Subtle top-right close button on the floating frame (appears on hover).
     CloseButton,
     /// Anywhere on the metallic frame / black bezel (used to drag the floating iPhone window).
@@ -99,48 +117,56 @@ pub enum ChassisHit {
     Outside,
 }
 
-impl Default for PhoneFrameLayout {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl PhoneFrameLayout {
-    /// Proportions calibrated for iPhone 14/15/16 Pro with sleek ultra-thin Pro bezels
-    /// and clean outer margin so slim protruding buttons & drop shadow never clip.
-    pub const fn new() -> Self {
+    pub fn new(phone: &PhoneModel) -> Self {
+        let width = phone.body.0 + 2.0 * MARGIN.0;
+        let height = phone.body.1 + 2.0 * MARGIN.1;
+        let body = (MARGIN.0 / width, MARGIN.1 / height);
+        let screen = (
+            (1.0 - phone.screen.0 / width) / 2.0,
+            (1.0 - phone.screen.1 / height) / 2.0,
+        );
+        let along = |at: f32| body.1 + at * (1.0 - 2.0 * body.1);
+        let span = |(start, end): (f32, f32)| (along(start), along(end));
         Self {
-            body_x0: 0.036,
-            body_x1: 0.964,
-            body_y0: 0.015,
-            body_y1: 0.985,
-            screen_x0: 0.066,
-            screen_x1: 0.934,
-            screen_y0: 0.030,
-            screen_y1: 0.970,
+            body_x0: body.0,
+            body_x1: 1.0 - body.0,
+            body_y0: body.1,
+            body_y1: 1.0 - body.1,
+            screen_x0: screen.0,
+            screen_x1: 1.0 - screen.0,
+            screen_y0: screen.1,
+            screen_y1: 1.0 - screen.1,
+            screen_radius: phone.screen_radius / phone.screen.0,
+            per_mm: 1.0 / height,
+            left: phone.left.map(span),
+            side_button: span(phone.side_button),
+            camera_control: phone.camera_control.map(span),
+            antennas: span(phone.antennas),
+            has_home_button: phone.earpiece == Earpiece::Forehead,
         }
     }
 
     /// Ideal portrait desktop window aspect ratio (`width / height`, ~`0.482`).
-    pub fn ideal_portrait_aspect(ios_portrait_w: u32, ios_portrait_h: u32) -> f64 {
+    pub fn ideal_portrait_aspect(&self, ios_portrait_w: u32, ios_portrait_h: u32) -> f64 {
         let short = ios_portrait_w.min(ios_portrait_h).max(1) as f64;
         let long = ios_portrait_w.max(ios_portrait_h).max(1) as f64;
         let screen_aspect = short / long;
-        let l = Self::new();
-        let sw = (l.screen_x1 - l.screen_x0) as f64;
-        let sh = (l.screen_y1 - l.screen_y0) as f64;
+        let sw = (self.screen_x1 - self.screen_x0) as f64;
+        let sh = (self.screen_y1 - self.screen_y0) as f64;
         screen_aspect * (sh / sw)
     }
 
     /// Ideal desktop window `(width, height)` for a given physical phone length (`long_edge_px`)
     /// and orientation — rotating keeps the exact same 1:1 physical phone size!
     pub fn window_size_for_orientation(
+        &self,
         ios_portrait_size: ScreenSize,
         long_edge_px: f64,
         orientation: PhoneOrientation,
     ) -> (f64, f64) {
         let portrait_aspect =
-            Self::ideal_portrait_aspect(ios_portrait_size.width, ios_portrait_size.height);
+            self.ideal_portrait_aspect(ios_portrait_size.width, ios_portrait_size.height);
         let short_edge_px = (long_edge_px * portrait_aspect).round();
         if orientation.is_landscape() {
             (long_edge_px.round(), short_edge_px)
@@ -279,22 +305,35 @@ impl PhoneFrameLayout {
         // Transform to canonical portrait UV so all 4 buttons, OLED screen, and bezel rotate identically!
         let (pu, pv) = Self::to_portrait_uv(u, v, orientation);
 
+        let is_at = |(start, end): (f32, f32)| {
+            // A little longer than drawn, so that small windows can be hit too.
+            (start - 0.005..=end + 0.005).contains(&pv)
+        };
         // Left side hardware buttons (Mute/Action, Volume Up, Volume Down)
         if pu >= 0.002 && pu <= self.body_x0 + 0.014 {
-            if (0.168..=0.208).contains(&pv) {
-                return ChassisHit::MuteSwitch;
-            }
-            if (0.220..=0.295).contains(&pv) {
-                return ChassisHit::VolumeUp;
-            }
-            if (0.304..=0.378).contains(&pv) {
-                return ChassisHit::VolumeDown;
+            let buttons = [
+                ChassisHit::MuteSwitch,
+                ChassisHit::VolumeUp,
+                ChassisHit::VolumeDown,
+            ];
+            if let Some(i) = self.left.iter().position(|span| is_at(*span)) {
+                return buttons[i];
             }
         }
 
         // Right side Power / Lock button
-        if pu >= self.body_x1 - 0.014 && pu <= 0.998 && (0.242..=0.352).contains(&pv) {
+        if pu >= self.body_x1 - 0.014 && pu <= 0.998 && is_at(self.side_button) {
             return ChassisHit::PowerLock;
+        }
+
+        if self.has_home_button {
+            let long = win_w.max(win_h).max(1) as f32;
+            let short_per_long = win_w.min(win_h) as f32 / long;
+            let dx = (pu - 0.5) * short_per_long;
+            let dy = pv - (self.screen_y1 + self.body_y1) / 2.0;
+            if dx.hypot(dy) <= HOME_RADIUS_MM * self.per_mm {
+                return ChassisHit::HomeButton;
+            }
         }
 
         // Active OLED screen
@@ -330,8 +369,7 @@ impl PhoneFrameLayout {
         } else {
             (side * w, end * h)
         };
-        // Corner radius of the iPhone Pro screen: about 55 pt on a 430 pt wide screen.
-        let radius = 0.128 * (w - 2.0 * margin_x).min(h - 2.0 * margin_y);
+        let radius = f64::from(self.screen_radius) * (w - 2.0 * margin_x).min(h - 2.0 * margin_y);
         let dx = radius - (wx.min(w - wx) - margin_x);
         let dy = radius - (wy.min(h - wy) - margin_y);
         dx > 0.0 && dy > 0.0 && dx.hypot(dy) > radius
@@ -385,7 +423,7 @@ mod tests {
 
     #[test]
     fn maps_screen_center_and_clamps_outside_drags() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         let ios = ScreenSize::new(393, 852);
         let center = layout
             .window_to_ios(200.0, 400.0, 400, 800, ios, PhoneOrientation::Portrait)
@@ -403,7 +441,7 @@ mod tests {
 
     #[test]
     fn detects_hardware_buttons_close_and_bezel() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         assert_eq!(
             layout.hit_test(10.0, 150.0, 400, 800, PhoneOrientation::Portrait),
             ChassisHit::MuteSwitch
@@ -435,8 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn only_an_iphone_se_has_a_home_button() {
+        let at_home = |id| {
+            let layout = PhoneFrameLayout::new(PhoneModel::find(Some(id)));
+            layout.hit_test(200.0, 728.0, 400, 800, PhoneOrientation::Portrait)
+        };
+        assert_eq!(at_home("iPhone14,6"), ChassisHit::HomeButton);
+        assert!(matches!(at_home("iPhone15,3"), ChassisHit::Screen(..)));
+    }
+
+    #[test]
     fn corners_and_margin_resize_but_controls_do_not() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         let at = |x, y| layout.resize_direction(x, y, 400, 800, PhoneOrientation::Portrait);
         assert_eq!(at(20.0, 14.0), Some(ResizeDirection::NorthWest));
         assert_eq!(at(380.0, 786.0), Some(ResizeDirection::SouthEast));
@@ -451,12 +499,12 @@ mod tests {
         assert_eq!(at(377.0, 22.0), None);
         assert_eq!(at(10.0, 206.0), None);
         assert_eq!(at(200.0, 16.0), None);
-        assert_eq!(at(40.0, 760.0), None);
+        assert_eq!(at(46.0, 752.0), None);
     }
 
     #[test]
     fn rotates_buttons_and_touch_coords_in_landscape() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         let ios = ScreenSize::new(393, 852);
 
         // LandscapeLeft (800x400): Power button moves to TOP edge around x=236 (pv=0.295, pu=0.975)
@@ -479,7 +527,7 @@ mod tests {
 
     #[test]
     fn landscape_sides_send_opposite_touches() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         let ios = ScreenSize::new(400, 800);
         let at = |orientation| {
             layout
@@ -497,7 +545,7 @@ mod tests {
 
     #[test]
     fn view_points_agree_with_window_points() {
-        let layout = PhoneFrameLayout::new();
+        let layout = PhoneFrameLayout::new(PhoneModel::find(Some("iPhone15,3")));
         let ios = ScreenSize::new(400, 800);
         for (orientation, win_w, win_h, view_w, view_h) in [
             (PhoneOrientation::Portrait, 400, 800, 400.0, 800.0),

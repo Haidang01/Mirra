@@ -116,6 +116,7 @@ pub struct Strings {
     pub setting_vn_input: &'static str,
     pub setting_vn_input_desc: &'static str,
     pub setting_right_click: &'static str,
+    pub right_click_menu: &'static str,
     pub right_click_back: &'static str,
     pub right_click_home: &'static str,
     pub right_click_off: &'static str,
@@ -126,7 +127,6 @@ pub struct Strings {
     pub profile_desc_high_quality: &'static str,
     pub setting_reset_defaults: &'static str,
     pub btn_reset: &'static str,
-    pub about_subtitle: &'static str,
 
     // Files tab
     pub section_files_media: &'static str,
@@ -319,6 +319,7 @@ pub const VI: Strings = Strings {
     setting_vn_input: "Kiểu gõ tiếng Việt",
     setting_vn_input_desc: "Chọn khớp với kiểu gõ tiếng Việt đang bật trên iPhone.",
     setting_right_click: "Khi bấm chuột phải",
+    right_click_menu: "Menu",
     right_click_back: "Quay lại",
     right_click_home: "Home",
     right_click_off: "Tắt",
@@ -331,7 +332,6 @@ pub const VI: Strings = Strings {
         "Ưu tiên hình ảnh và âm thanh êm ổn định khi xem phim hoặc nghe nhạc.",
     setting_reset_defaults: "Khôi phục cài đặt mặc định",
     btn_reset: "Đặt lại",
-    about_subtitle: "Điều khiển iPhone từ máy tính",
 
     section_files_media: "TỆP TIN & ẢNH",
     transfer_downloading: "Đang tải về máy tính...",
@@ -529,6 +529,7 @@ pub const EN: Strings = Strings {
     setting_vn_input: "Vietnamese typing mode",
     setting_vn_input_desc: "Match the Vietnamese keyboard layout active on your iPhone.",
     setting_right_click: "Right-click action",
+    right_click_menu: "Menu",
     right_click_back: "Back",
     right_click_home: "Home",
     right_click_off: "Off",
@@ -540,7 +541,6 @@ pub const EN: Strings = Strings {
     profile_desc_high_quality: "Prioritizes steady video and audio for movies or music.",
     setting_reset_defaults: "Restore default settings",
     btn_reset: "Reset",
-    about_subtitle: "Control your iPhone from your PC",
 
     section_files_media: "FILES & PHOTOS",
     transfer_downloading: "Downloading to PC...",

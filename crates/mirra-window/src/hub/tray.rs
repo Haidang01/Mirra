@@ -1,5 +1,5 @@
 //! Mirra's icon next to the clock. It keeps the main window in reach while that is hidden and
-//! only the iPhone is on the screen.
+//! only the iPhone is on the screen. A right click on the iPhone opens the same menu.
 //!
 //! The icon has a thread of its own: Windows holds up the thread that shows a menu until the menu
 //! closes, and the iPhone's picture must not wait for that.
@@ -20,16 +20,21 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON,
-    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_NULL, WNDCLASSW, WS_POPUP,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON, LR_DEFAULTCOLOR,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL, WNDCLASSW, WS_POPUP,
 };
 
 /// The user did something with the icon.
 const ICON_USED: u32 = WM_APP + 1;
 const SHOW_HINT: u32 = WM_APP + 2;
+const SHOW_MENU_AT_POINTER: u32 = WM_APP + 3;
+const SHOW_UPDATE: u32 = WM_APP + 4;
+/// `NIN_BALLOONUSERCLICK`: the user clicked the message next to the icon.
+const MESSAGE_CLICKED: u32 = NIN_SELECT + 5;
 /// `NIN_KEYSELECT`: the icon was chosen with the keyboard.
 const CHOSEN_BY_KEY: u32 = NIN_SELECT + 1;
 const ICON_ID: u32 = 1;
@@ -40,6 +45,10 @@ pub(super) enum TrayAction {
     Settings,
     Share,
     ShowPhone,
+    /// Keep the iPhone above other windows, or no longer.
+    Pin,
+    /// Show the newer version of Mirra.
+    Update,
     Connect,
     Disconnect,
     Quit,
@@ -50,6 +59,15 @@ pub(super) enum TrayAction {
 pub(super) struct TrayState {
     pub(super) language: ResolvedLanguage,
     pub(super) phone_is_open: bool,
+    pub(super) phone_is_pinned: bool,
+    pub(super) has_update: bool,
+}
+
+/// Where the menu opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuPlace {
+    Taskbar,
+    Phone,
 }
 
 pub(super) struct Tray {
@@ -91,6 +109,16 @@ impl Tray {
     /// Points out the icon, which Windows may keep behind the small arrow.
     pub(super) fn show_hint(&self) {
         self.post(SHOW_HINT);
+    }
+
+    /// Tells that there is a newer version.
+    pub(super) fn show_update(&self) {
+        self.post(SHOW_UPDATE);
+    }
+
+    /// Opens the menu over the iPhone's window.
+    pub(super) fn show_menu_at_pointer(&self) {
+        self.post(SHOW_MENU_AT_POINTER);
     }
 
     fn post(&self, message: u32) {
@@ -226,14 +254,32 @@ impl Icon {
     }
 
     fn show_hint(&self) {
-        let Some(state) = self.state() else { return };
-        let pick = |vi, en| state.language.pick(vi, en);
-        let data = NOTIFYICONDATAW {
-            szInfoTitle: fixed(pick("Mirra đang chạy ở đây", "Mirra is running here")),
-            szInfo: fixed(pick(
+        self.show_message(
+            ("Mirra đang chạy ở đây", "Mirra is running here"),
+            (
                 "Bấm biểu tượng Mirra cạnh đồng hồ để mở cài đặt.",
                 "Click the Mirra icon next to the clock to open the settings.",
-            )),
+            ),
+        );
+    }
+
+    fn show_update(&self) {
+        self.show_message(
+            ("Đã có bản Mirra mới", "A new version of Mirra is available"),
+            ("Bấm vào đây để cập nhật.", "Click here to update."),
+        );
+    }
+
+    /// Each text in Vietnamese and in English.
+    fn show_message(&self, title: (&str, &str), text: (&str, &str)) {
+        let Some(state) = self.state() else { return };
+        let pick = |(vi, en)| match state.language {
+            ResolvedLanguage::Vi => vi,
+            ResolvedLanguage::En => en,
+        };
+        let data = NOTIFYICONDATAW {
+            szInfoTitle: fixed(pick(title)),
+            szInfo: fixed(pick(text)),
             ..self.data(NIF_INFO | NIF_SHOWTIP)
         };
         // SAFETY: as in `add`.
@@ -244,26 +290,39 @@ impl Icon {
         self.state.lock().ok().map(|state| *state)
     }
 
-    fn show_menu(&self, at: POINT) -> windows::core::Result<()> {
+    fn show_menu(&self, at: POINT, place: MenuPlace) -> windows::core::Result<()> {
         let Some(state) = self.state() else {
             return Ok(());
         };
-        let entries = menu(state);
+        let entries = menu(state, place);
         // SAFETY: the menu lives until `DestroyMenu`; the texts outlive the calls that copy them.
         let chosen = unsafe {
             let popup = CreatePopupMenu()?;
             for (i, entry) in entries.iter().enumerate() {
                 let _ = match entry {
-                    Some((_, text)) => AppendMenuW(popup, MF_STRING, i + 1, &HSTRING::from(*text)),
+                    Some((action, text)) => {
+                        let is_on = *action == TrayAction::Pin && state.phone_is_pinned;
+                        let mark = if is_on { MF_CHECKED } else { MF_STRING };
+                        AppendMenuW(popup, MF_STRING | mark, i + 1, &HSTRING::from(*text))
+                    }
                     None => AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null()),
                 };
             }
+            let phone = (place == MenuPlace::Phone).then(|| GetForegroundWindow());
             // Without this the menu would stay open when the user clicks elsewhere.
             let _ = SetForegroundWindow(self.window);
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN;
+            let side = match place {
+                MenuPlace::Taskbar => TPM_BOTTOMALIGN,
+                MenuPlace::Phone => TPM_TOPALIGN,
+            };
+            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | side;
             let chosen = TrackPopupMenu(popup, flags, at.x, at.y, 0, self.window, None).0;
             let _ = PostMessageW(self.window, WM_NULL, WPARAM(0), LPARAM(0));
             DestroyMenu(popup)?;
+            // The keys go to the iPhone again, unless the user clicked on another window.
+            if let Some(phone) = phone.filter(|_| GetForegroundWindow() == self.window) {
+                let _ = SetForegroundWindow(phone);
+            }
             chosen
         };
         let chosen = usize::try_from(chosen).unwrap_or(0).checked_sub(1);
@@ -275,10 +334,18 @@ impl Icon {
 }
 
 /// `None` is a line between entries.
-fn menu(state: TrayState) -> Vec<Option<(TrayAction, &'static str)>> {
+fn menu(state: TrayState, place: MenuPlace) -> Vec<Option<(TrayAction, &'static str)>> {
     let entry = |action, vi, en| Some((action, state.language.pick(vi, en)));
-    let mut entries = vec![entry(TrayAction::Open, "Mở Mirra", "Open Mirra")];
-    if state.phone_is_open {
+    let mut entries = Vec::new();
+    if place == MenuPlace::Phone {
+        entries.push(entry(TrayAction::Pin, "Ghim nổi", "Keep on top"));
+        entries.push(None);
+    }
+    if state.has_update {
+        entries.push(entry(TrayAction::Update, "Cập nhật Mirra", "Update Mirra"));
+    }
+    entries.push(entry(TrayAction::Open, "Mở Mirra", "Open Mirra"));
+    if state.phone_is_open && place == MenuPlace::Taskbar {
         entries.push(entry(
             TrayAction::ShowPhone,
             "Hiện cửa sổ iPhone",
@@ -335,19 +402,31 @@ unsafe extern "system" fn on_message(
     };
     match message {
         ICON_USED => match lparam.0 as u32 & 0xFFFF {
-            NIN_SELECT | CHOSEN_BY_KEY => (icon.on_action)(TrayAction::Open),
+            NIN_SELECT | CHOSEN_BY_KEY | MESSAGE_CLICKED => (icon.on_action)(TrayAction::Open),
             WM_CONTEXTMENU => {
                 let at = POINT {
                     x: i32::from(wparam.0 as i16),
                     y: i32::from((wparam.0 >> 16) as i16),
                 };
-                if let Err(e) = icon.show_menu(at) {
+                if let Err(e) = icon.show_menu(at, MenuPlace::Taskbar) {
                     warn!("tray menu: {e}");
                 }
             }
             _ => {}
         },
         SHOW_HINT => icon.show_hint(),
+        SHOW_UPDATE => icon.show_update(),
+        // An installer needs the files of the program, or Windows shuts down.
+        WM_ENDSESSION if wparam.0 != 0 => (icon.on_action)(TrayAction::Quit),
+        SHOW_MENU_AT_POINTER => {
+            let mut at = POINT::default();
+            // SAFETY: `at` outlives the call.
+            let shown = unsafe { GetCursorPos(&mut at) }
+                .and_then(|()| icon.show_menu(at, MenuPlace::Phone));
+            if let Err(e) = shown {
+                warn!("menu over the iPhone: {e}");
+            }
+        }
         WM_CLOSE => {
             icon.remove();
             // SAFETY: the window belongs to this thread.
@@ -368,21 +447,31 @@ unsafe extern "system" fn on_message(
 mod tests {
     use super::*;
 
-    fn actions(phone_is_open: bool) -> Vec<TrayAction> {
+    fn actions(phone_is_open: bool, place: MenuPlace) -> Vec<TrayAction> {
         let state = TrayState {
             language: ResolvedLanguage::Vi,
             phone_is_open,
+            phone_is_pinned: false,
+            has_update: false,
         };
-        menu(state).into_iter().flatten().map(|(a, _)| a).collect()
+        let entries = menu(state, place).into_iter().flatten();
+        entries.map(|(action, _)| action).collect()
     }
 
     #[test]
     fn the_menu_fits_the_connection() {
         use TrayAction::*;
-        assert_eq!(actions(false), [Open, Share, Settings, Connect, Quit]);
         assert_eq!(
-            actions(true),
+            actions(false, MenuPlace::Taskbar),
+            [Open, Share, Settings, Connect, Quit]
+        );
+        assert_eq!(
+            actions(true, MenuPlace::Taskbar),
             [Open, ShowPhone, Share, Settings, Disconnect, Quit]
+        );
+        assert_eq!(
+            actions(true, MenuPlace::Phone),
+            [Pin, Open, Share, Settings, Disconnect, Quit]
         );
     }
 
@@ -402,11 +491,49 @@ mod tests {
 
     /// Needs a desktop with a taskbar.
     #[test]
+    #[ignore = "opens a menu at the pointer"]
+    fn the_menu_over_the_phone_opens_and_answers() {
+        const KEY_DOWN: u32 = 0x0100;
+        const ARROW_DOWN: usize = 0x28;
+        const ENTER: usize = 0x0D;
+        let state = TrayState {
+            language: ResolvedLanguage::Vi,
+            phone_is_open: true,
+            phone_is_pinned: true,
+            has_update: false,
+        };
+        let (sender, actions) = mpsc::channel();
+        let tray = Tray::new(state, move |action| {
+            let _ = sender.send(action);
+        })
+        .unwrap();
+        tray.show_menu_at_pointer();
+        for key in [ARROW_DOWN, ENTER] {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            // SAFETY: the open menu takes the keys of its thread.
+            unsafe {
+                PostMessageW(
+                    HWND(tray.window as *mut _),
+                    KEY_DOWN,
+                    WPARAM(key),
+                    LPARAM(0),
+                )
+            }
+            .unwrap();
+        }
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(actions.recv_timeout(wait), Ok(TrayAction::Pin));
+    }
+
+    /// Needs a desktop with a taskbar.
+    #[test]
     #[ignore = "shows an icon next to the clock"]
     fn the_icon_comes_and_goes() {
         let state = TrayState {
             language: ResolvedLanguage::Vi,
             phone_is_open: false,
+            phone_is_pinned: false,
+            has_update: false,
         };
         let (sender, actions) = mpsc::channel();
         let tray = Tray::new(state, move |action| {
@@ -425,6 +552,18 @@ mod tests {
         }
         let wait = std::time::Duration::from_secs(5);
         assert_eq!(actions.recv_timeout(wait), Ok(TrayAction::Open));
+        // What an installer makes Windows send.
+        // SAFETY: as above.
+        unsafe {
+            PostMessageW(
+                HWND(tray.window as *mut _),
+                WM_ENDSESSION,
+                WPARAM(1),
+                LPARAM(1),
+            )
+            .unwrap();
+        }
+        assert_eq!(actions.recv_timeout(wait), Ok(TrayAction::Quit));
         drop(tray);
         assert!(actions.recv_timeout(wait).is_err(), "the thread has ended");
     }

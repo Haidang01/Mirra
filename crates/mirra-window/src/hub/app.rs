@@ -20,8 +20,10 @@ use crate::ios_ui::{glass, is_transient_backend, IosPalette};
 use crate::{pointer, spawn_frame_wakeup, spawn_status_wakeup, wake_proxy, PhoneWindow};
 use mirra_core::config::UiThemeMode;
 use mirra_core::control_center::FIRST_RECEIVER;
+use mirra_core::update::Update;
 use mirra_core::{
-    MediaItem, MirraConfig, MirraError, Result, SessionState, TransferDirection, WifiShare,
+    MediaItem, MirraConfig, MirraError, NotificationApps, Result, SessionState, TransferDirection,
+    WifiShare,
 };
 use mirra_diagnostics::FixAction;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,12 @@ use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
+
+/// After the start, which has enough to do.
+const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(15);
+const UPDATE_CHECKS: Duration = Duration::from_secs(12 * 60 * 60);
+/// While the PC is offline.
+const UPDATE_RETRY: Duration = Duration::from_secs(60 * 60);
 
 /// Launches the frameless rounded **iOS 26/27 Liquid Glass Control Hub** + on-demand floating
 /// transparent iPhone Pro mirror window on a single native multi-window `winit` event loop.
@@ -86,6 +94,7 @@ pub fn run_control_hub_app(
     });
 
     let audio_devices = callbacks.list_audio_devices();
+    let installs_updates = callbacks.installs_updates();
 
     let mut app = ControlHubApp {
         config: initial_config,
@@ -123,6 +132,9 @@ pub fn run_control_hub_app(
         hub_anim_notify,
         hub_tick_counter: 0,
         cached_phone_snap: None,
+        update: Update::default(),
+        next_update_check: Instant::now() + FIRST_UPDATE_CHECK,
+        installs_updates,
     };
 
     event_loop
@@ -177,6 +189,9 @@ struct ControlHubApp {
     hub_anim_notify: Arc<tokio::sync::Notify>,
     hub_tick_counter: u64,
     cached_phone_snap: Option<(Instant, mirra_core::TelemetrySnapshot)>,
+    update: Update,
+    next_update_check: Instant,
+    installs_updates: bool,
 }
 
 impl ControlHubApp {
@@ -214,6 +229,9 @@ impl ControlHubApp {
                 Some(true) => TouchLink::Ready,
             },
             receiver_name: airplay.receiver_name.clone(),
+            model: status.model,
+            about: status.about,
+            battery: phone.input.phone_battery(),
         })
     }
 
@@ -284,12 +302,28 @@ impl ControlHubApp {
         TrayState {
             language: self.config.language.resolve(),
             phone_is_open: self.phone.is_some(),
+            phone_is_pinned: self.phone.as_ref().is_some_and(|p| p.always_on_top),
+            has_update: self.update.release().is_some(),
         }
     }
 
     fn use_tray(&mut self, event_loop: &ActiveEventLoop, action: TrayAction) {
         match action {
-            TrayAction::Open => self.show_hub(),
+            TrayAction::Open => {
+                // Not the settings, which have an entry of their own. Files may be on their way.
+                if !matches!(self.tab, HubTab::Share | HubTab::Files) {
+                    self.open_tab(HubTab::Home);
+                }
+                self.show_hub();
+            }
+            TrayAction::Update => {
+                if self.mini_mode {
+                    self.mini_mode = false;
+                    self.sync_window_size();
+                }
+                self.open_tab(HubTab::Home);
+                self.show_hub();
+            }
             TrayAction::Settings => {
                 if self.mini_mode {
                     self.mini_mode = false;
@@ -306,6 +340,12 @@ impl ControlHubApp {
                 self.open_tab(HubTab::Share);
                 self.show_hub();
             }
+            TrayAction::Pin => {
+                if let Some(phone) = &mut self.phone {
+                    phone.toggle_always_on_top();
+                }
+                self.remember_pin();
+            }
             TrayAction::ShowPhone => {
                 if let Some(phone) = &self.phone {
                     phone.bring_forward();
@@ -320,6 +360,15 @@ impl ControlHubApp {
             }
             TrayAction::Disconnect => self.apply_intents(event_loop, vec![UiIntent::StopMirror]),
             TrayAction::Quit => self.quit(event_loop),
+        }
+    }
+
+    /// The iPhone stays above other windows, or not, the next time as well.
+    fn remember_pin(&mut self) {
+        let Some(phone) = &self.phone else { return };
+        if self.config.default_always_on_top != phone.always_on_top {
+            self.config.default_always_on_top = phone.always_on_top;
+            self.save_quietly();
         }
     }
 
@@ -529,6 +578,40 @@ impl ControlHubApp {
                 message,
                 rescan: true,
             });
+        });
+    }
+
+    fn check_for_update(&mut self, by_user: bool) {
+        if self.update.is_busy() {
+            return;
+        }
+        self.next_update_check = Instant::now() + UPDATE_CHECKS;
+        self.update = Update::Checking;
+        let cb = Arc::clone(&self.callbacks);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let found = cb.find_update().map_err(|e| e.to_string());
+            let _ = proxy.send_event(HubEvent::UpdateChecked { by_user, found });
+        });
+    }
+
+    fn install_update(&mut self) {
+        let Some(release) = self.update.release().filter(|_| !self.update.is_busy()) else {
+            return;
+        };
+        let release = release.clone();
+        self.update = Update::Loading(release.clone(), 0);
+        let cb = Arc::clone(&self.callbacks);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let events = std::sync::Mutex::new(proxy.clone());
+            let on_progress = |percent| {
+                if let Ok(events) = events.lock() {
+                    let _ = events.send_event(HubEvent::UpdateProgress(percent));
+                }
+            };
+            let loaded = cb.load_update(&release, &on_progress);
+            let _ = proxy.send_event(HubEvent::UpdateLoaded(loaded.map_err(|e| e.to_string())));
         });
     }
 
@@ -1152,6 +1235,7 @@ impl ControlHubApp {
                         let s = strings(self.config.language.resolve());
                         self.show_toast(false, if on { s.toast_pin_on } else { s.toast_pin_off });
                     }
+                    self.remember_pin();
                 }
                 UiIntent::PhoneRotate => {
                     if let Some(phone) = &mut self.phone {
@@ -1178,6 +1262,10 @@ impl ControlHubApp {
                     );
                 }
                 UiIntent::SaveConfig => {
+                    if let Some(phone) = &mut self.phone {
+                        phone.options.right_click_action = self.config.right_click_action;
+                        phone.keep_on_top(self.config.default_always_on_top);
+                    }
                     if let Some(ref ctrl) = self.audio_ctrl {
                         ctrl.apply_config(&self.config);
                     }
@@ -1189,6 +1277,14 @@ impl ControlHubApp {
                             self.show_toast(true, loc.toast_text_for(lang));
                         }
                     }
+                }
+                UiIntent::TryNotificationPlace => {
+                    self.save_quietly();
+                    self.callbacks.show_sample_notification(&self.config, None);
+                }
+                UiIntent::TryNotificationOf(app) => {
+                    self.callbacks
+                        .show_sample_notification(&self.config, Some(&app));
                 }
                 UiIntent::LearnSpot => {
                     let is_open = matches!(self.lesson, SpotLesson::Click | SpotLesson::Check(_));
@@ -1224,12 +1320,20 @@ impl ControlHubApp {
                 }
                 UiIntent::ResetConfig => {
                     self.config = MirraConfig::default();
+                    NotificationApps::shared().reset();
                     if let Some(ref ctrl) = self.audio_ctrl {
                         ctrl.apply_config(&self.config);
                     }
                     let _ = self.config.save();
                     let lang = self.config.language.resolve();
                     self.show_toast(false, strings(lang).toast_defaults_restored);
+                }
+                UiIntent::CheckForUpdate => self.check_for_update(true),
+                UiIntent::InstallUpdate => self.install_update(),
+                UiIntent::OpenReleasePage => {
+                    if let Some(release) = self.update.release() {
+                        open_file_with_default_app(Path::new(&release.page));
+                    }
                 }
                 UiIntent::RefreshFileBridge => self.trigger_file_overview(),
                 UiIntent::SetFileBridgeTransport(mode) => {
@@ -1402,9 +1506,64 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     hub.window.request_redraw();
                 }
             }
+            HubEvent::UpdateChecked { by_user, found } => {
+                self.update = match found {
+                    Ok(Some(release)) => Update::Available(release),
+                    Ok(None) => Update::Latest,
+                    Err(e) => {
+                        info!("No answer about a newer version: {e}");
+                        self.next_update_check = Instant::now() + UPDATE_RETRY;
+                        if by_user {
+                            Update::Unreachable
+                        } else {
+                            Update::Unknown
+                        }
+                    }
+                };
+                if let Some(tray) = &self.tray {
+                    tray.set_state(self.tray_state());
+                    let is_hidden = self
+                        .hub
+                        .as_ref()
+                        .is_some_and(|hub| hub.window.is_visible() == Some(false));
+                    if is_hidden && self.update.release().is_some() {
+                        tray.show_update();
+                    }
+                }
+                if let Some(hub) = &self.hub {
+                    hub.window.request_redraw();
+                }
+            }
+            HubEvent::UpdateProgress(percent) => {
+                if let Update::Loading(_, shown) = &mut self.update {
+                    *shown = percent;
+                }
+                if let Some(hub) = &self.hub {
+                    hub.window.request_redraw();
+                }
+            }
+            HubEvent::UpdateLoaded(Ok(setup)) => {
+                self.callbacks.install_after_quit(setup);
+                self.quit(event_loop);
+            }
+            HubEvent::UpdateLoaded(Err(e)) => {
+                warn!("The update did not work: {e}");
+                if let Some(release) = self.update.release().cloned() {
+                    self.update = Update::Failed(release);
+                }
+                if let Some(hub) = &self.hub {
+                    hub.window.request_redraw();
+                }
+            }
             HubEvent::HubRepaint => {
                 if let Some(tray) = &self.tray {
                     tray.set_state(self.tray_state());
+                }
+                if self.config.check_for_updates
+                    && self.update.release().is_none()
+                    && Instant::now() >= self.next_update_check
+                {
+                    self.check_for_update(false);
                 }
                 // Auto-rescan device list once a settled transport switch completes (e.g. USB <-> Wi-Fi).
                 // Skip scanning during transient Reconnecting/Switching states so Control Hub does not
@@ -1471,6 +1630,8 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     let high_priority_ui = expired
                         || self.scanning
                         || self.tab == HubTab::Share && self.share.is_open()
+                        // An app can appear while the user looks at the list.
+                        || self.tab == HubTab::NotificationApps
                         || self.busy_label.is_some()
                         || self.doctor_running
                         || self.files_state.loading
@@ -1873,9 +2034,23 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                     _ => {}
                 }
                 let close = phone.handle_event(event);
+                if phone.take_menu_request() {
+                    match &self.tray {
+                        Some(tray) => tray.show_menu_at_pointer(),
+                        None => phone.swipe_back(),
+                    }
+                }
                 if let Some(height) = phone.take_changed_height() {
                     self.config.default_phone_height = height;
                     self.save_quietly();
+                }
+                // After Ctrl+Shift+T.
+                self.remember_pin();
+                if let Some(model) = self.phone.as_ref().and_then(PhoneWindow::own_model) {
+                    if self.config.phone_model.as_ref() != Some(&model) {
+                        self.config.phone_model = Some(model);
+                        self.save_quietly();
+                    }
                 }
                 if self.lesson == SpotLesson::Click {
                     self.follow_lesson();
@@ -2004,12 +2179,13 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                 let mini_mode = self.mini_mode;
                 let mut config = self.config.clone();
                 let audio_devices = &self.audio_devices;
+                let update = (&self.update, self.installs_updates);
 
                 let files_state = &mut self.files_state;
                 let share = self.share.view();
                 hub.ensure_look(look(&config));
                 if let Some(phone) = &mut self.phone {
-                    phone.set_glass_frame(config.ui_glass);
+                    phone.set_frame_color(config.phone_color.as_deref());
                 }
                 let repaint_after = hub.render(|ctx| {
                     let (theme, is_glass) = look(&config);
@@ -2034,6 +2210,7 @@ impl ApplicationHandler<HubEvent> for ControlHubApp {
                         files_state,
                         &share,
                         lesson,
+                        update,
                         audio_devices,
                         &mut config,
                         &mut intents,

@@ -29,6 +29,20 @@ pub enum UiThemeMode {
     Light,
 }
 
+/// Where on the PC's screen the notifications show up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPlace {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    /// The only place where Windows shows its own.
+    #[default]
+    BottomRight,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MirraConfig {
@@ -51,12 +65,19 @@ pub struct MirraConfig {
     pub auto_mute_iphone_on_connect: bool,
     pub enable_clipboard_sync: bool,
     pub vietnamese_input_mode: VietnameseInputMode,
+    /// Saved under a name of its own: version 0.0.1 does not know the menu, and would drop all
+    /// settings if it found that under the old name.
+    #[serde(rename = "right_click")]
     pub right_click_action: RightClickAction,
     pub default_phone_height: f64,
     pub default_always_on_top: bool,
     pub ui_theme: UiThemeMode,
     /// See-through window with blur, where Windows supports it.
     pub ui_glass: bool,
+    /// The user's iPhone, for example `iPhone15,3`. Its window looks like it.
+    pub phone_model: Option<String>,
+    /// Color of its frame: the key of a `PhoneColor`.
+    pub phone_color: Option<String>,
     pub streaming_profile: StreamingProfile,
     pub file_bridge_export_dir: Option<String>,
     pub file_bridge_default_app: Option<String>,
@@ -71,6 +92,12 @@ pub struct MirraConfig {
     pub connect_on_start: bool,
     /// Show the iPhone's notifications on this PC while it is connected over Bluetooth.
     pub show_notifications: bool,
+    /// Whether the choices below apply. Otherwise every app notifies, with its text, at the place
+    /// where Windows shows its own. Read them through `for_notifications`.
+    pub customize_notifications: bool,
+    /// Whether an app may show its first notification, before the user has chosen.
+    pub notify_of_new_apps: bool,
+    pub notification_place: NotificationPlace,
     /// Pause the iPhone's music when mirroring stops, so that it does not go on out loud.
     pub pause_music_on_drop: bool,
     /// Start the mirroring when the app opens and when it stops, by touching Control Center over
@@ -84,6 +111,8 @@ pub struct MirraConfig {
     pub hide_notification_text: bool,
     /// Show the first-time steps on the start screen. Turned off by the first success.
     pub show_guide: bool,
+    /// Ask GitHub now and then whether there is a newer version.
+    pub check_for_updates: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -120,6 +149,8 @@ impl VietnameseInputMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RightClickAction {
+    /// Mirra's menu, the same as next to the clock.
+    Menu,
     EdgeSwipeBack,
     Home,
     None,
@@ -147,11 +178,13 @@ impl Default for MirraConfig {
             auto_mute_iphone_on_connect: true,
             enable_clipboard_sync: true,
             vietnamese_input_mode: VietnameseInputMode::Telex,
-            right_click_action: RightClickAction::EdgeSwipeBack,
+            right_click_action: RightClickAction::Menu,
             default_phone_height: 560.0,
             default_always_on_top: false,
             ui_theme: UiThemeMode::Dark,
             ui_glass: true,
+            phone_model: None,
+            phone_color: None,
             streaming_profile: StreamingProfile::Auto,
             file_bridge_export_dir: None,
             file_bridge_default_app: None,
@@ -161,11 +194,15 @@ impl Default for MirraConfig {
             language: AppLanguage::Vi,
             connect_on_start: false,
             show_notifications: true,
+            customize_notifications: false,
+            notify_of_new_apps: true,
+            notification_place: NotificationPlace::default(),
             pause_music_on_drop: true,
             reconnect_automatically: false,
             screen_mirroring_spots: None,
             hide_notification_text: false,
             show_guide: true,
+            check_for_updates: true,
         }
     }
 }
@@ -180,6 +217,16 @@ impl MirraConfig {
             ""
         };
         format!("{first}{}", self.airplay_name)
+    }
+
+    /// The settings with what applies to notifications now.
+    pub fn for_notifications(mut self) -> Self {
+        if !self.customize_notifications {
+            let default = Self::default();
+            self.hide_notification_text = default.hide_notification_text;
+            self.notification_place = default.notification_place;
+        }
+        self
     }
 
     /// Folder for photos and files that come from the iPhone.
@@ -208,9 +255,25 @@ impl MirraConfig {
         // Settings from before the wireless connection were made for the cable, where the phone
         // expects VNI. Over Bluetooth it offers Telex.
         let is_from_cable_days = value.get("show_guide").is_none();
+        let is_from_before_custom = value.get("customize_notifications").is_none();
+        let old_right_click = value
+            .get("right_click_action")
+            .filter(|_| value.get("right_click").is_none())
+            .and_then(|old| RightClickAction::deserialize(old).ok());
         let mut config: Self = serde_json::from_value(value).ok()?;
         if is_from_cable_days && config.vietnamese_input_mode == VietnameseInputMode::Vni {
             config.vietnamese_input_mode = VietnameseInputMode::Telex;
+        }
+        // Going back was the default before the right button could open the menu, which now has it.
+        if let Some(old) = old_right_click.filter(|old| *old != RightClickAction::EdgeSwipeBack) {
+            config.right_click_action = old;
+        }
+        // Nobody's hidden texts may show up because of an update.
+        let is_default = !config.hide_notification_text
+            && config.notify_of_new_apps
+            && config.notification_place == NotificationPlace::default();
+        if is_from_before_custom && !is_default {
+            config.customize_notifications = true;
         }
         // The old default filled a laptop screen from top to bottom.
         if is_from_cable_days && config.default_phone_height == 820.0 {
@@ -266,5 +329,49 @@ mod tests {
 
         let old = MirraConfig::from_json(r#"{"default_phone_height": 820.0}"#).unwrap();
         assert_eq!(old.default_phone_height, 560.0);
+    }
+
+    #[test]
+    fn notification_choices_only_apply_when_customized() {
+        let old = MirraConfig::from_json(r#"{"hide_notification_text": true}"#).unwrap();
+        assert!(old.customize_notifications);
+        assert!(old.for_notifications().hide_notification_text);
+        assert!(
+            !MirraConfig::from_json("{}")
+                .unwrap()
+                .customize_notifications
+        );
+
+        let config = MirraConfig {
+            hide_notification_text: true,
+            notification_place: NotificationPlace::TopLeft,
+            ..Default::default()
+        };
+        // Kept for when the user goes back to them.
+        let saved = serde_json::to_string(&config).unwrap();
+        let read = MirraConfig::from_json(&saved).unwrap();
+        assert!(read.hide_notification_text && !read.customize_notifications);
+        let now = read.for_notifications();
+        assert!(!now.hide_notification_text);
+        assert_eq!(now.notification_place, NotificationPlace::BottomRight);
+    }
+
+    #[test]
+    fn the_right_button_opens_the_menu_unless_the_user_chose_something_else() {
+        let read = |json: &str| MirraConfig::from_json(json).unwrap().right_click_action;
+        assert_eq!(read("{}"), RightClickAction::Menu);
+        let old = r#"{"right_click_action": "edge_swipe_back"}"#;
+        assert_eq!(read(old), RightClickAction::Menu);
+        let old = r#"{"right_click_action": "home"}"#;
+        assert_eq!(read(old), RightClickAction::Home);
+        let chosen = MirraConfig {
+            right_click_action: RightClickAction::EdgeSwipeBack,
+            ..Default::default()
+        };
+        let chosen = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(read(&chosen), RightClickAction::EdgeSwipeBack);
+        // What version 0.0.1 would fail to read.
+        let saved = serde_json::to_string(&MirraConfig::default()).unwrap();
+        assert!(!saved.contains("right_click_action"));
     }
 }

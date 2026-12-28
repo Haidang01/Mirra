@@ -1,12 +1,15 @@
 //! The start screen: one Connect button, then only what is still missing on the iPhone.
 
 use super::devices::{draw_connect_error, draw_live_controls};
+use super::phone_card::draw_phone_card;
+use super::update::draw_update_card;
 use crate::hub::model::{HubMirrorRequest, HubTab, TouchLink, UiIntent, WirelessLink};
 use crate::ios_ui::{
     glass_card_full, ios_button, ios_hairline, paint_icon, paint_iphone_hero_widget,
     IosButtonStyle, IosIcon, IosPalette,
 };
 use egui::{Color32, RichText, Sense, Vec2};
+use mirra_core::update::Update;
 use mirra_core::{AirPlayLink, MirraConfig, ResolvedLanguage};
 
 #[allow(clippy::too_many_arguments)]
@@ -21,6 +24,7 @@ pub(super) fn draw_home_tab(
     recovery_note: Option<&str>,
     connect_error: Option<&mirra_core::LocalizedError>,
     can_retry_wifi: bool,
+    (update, installs_itself): (&Update, bool),
     config: &mut MirraConfig,
     intents: &mut Vec<UiIntent>,
 ) {
@@ -29,53 +33,12 @@ pub(super) fn draw_home_tab(
     let is_ready = is_open && link.is_none_or(WirelessLink::is_complete);
     let has_picture = is_open && link.is_none_or(|l| l.picture == AirPlayLink::Live);
 
-    ui.vertical_centered(|ui| {
-        ui.add_space(if is_open { 0.0 } else { 26.0 });
-        let height = if is_open { 62.0 } else { 118.0 };
-        paint_iphone_hero_widget(ui, Vec2::new(height * 0.5, height), has_picture);
-        ui.add_space(if is_open { 6.0 } else { 12.0 });
-        let (title, subtitle) = headline(lang, link, is_open, is_ready);
-        ui.label(
-            RichText::new(title)
-                .size(19.0)
-                .strong()
-                .color(pal.text_primary),
-        );
-        ui.add_space(2.0);
-        ui.label(RichText::new(subtitle).size(12.8).color(pal.text_secondary));
-        ui.add_space(if is_open { 10.0 } else { 16.0 });
-        ui.add_enabled_ui(!is_busy, |ui| {
-            let (text, icon, style, intent) = if is_open {
-                (
-                    lang.pick("Ngắt kết nối", "Disconnect"),
-                    IosIcon::Disconnect,
-                    IosButtonStyle::Destructive,
-                    UiIntent::StopMirror,
-                )
-            } else {
-                (
-                    if is_busy {
-                        lang.pick("Đang mở…", "Opening…")
-                    } else {
-                        lang.pick("Kết nối", "Connect")
-                    },
-                    IosIcon::Phone,
-                    IosButtonStyle::Primary,
-                    UiIntent::StartMirror(HubMirrorRequest::AirPlay),
-                )
-            };
-            if ios_button(ui, text, Some(icon), style, Some(240.0), 46.0, pal).clicked() {
-                intents.push(intent);
-            }
-        });
-        ui.add_space(6.0);
-        let share = lang.pick("Gửi, nhận file", "Send and receive files");
-        let icon = Some(IosIcon::Upload);
-        if ios_button(ui, share, icon, IosButtonStyle::Subtle, None, 28.0, pal).clicked() {
-            intents.push(UiIntent::OpenTab(HubTab::Share));
-        }
-        ui.add_space(if is_open { 8.0 } else { 12.0 });
-    });
+    draw_update_card(ui, pal, lang, update, installs_itself, intents);
+    if let Some(link) = link.filter(|_| is_ready) {
+        draw_phone_card(ui, pal, lang, link, live_snap, is_busy, intents);
+    } else {
+        draw_headline(ui, pal, lang, link, is_open, is_ready, is_busy, intents);
+    }
 
     if let Some(error) = connect_error.filter(|_| !is_open) {
         draw_connect_error(ui, pal, lang, error, intents);
@@ -124,6 +87,67 @@ pub(super) fn draw_home_tab(
             }
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_headline(
+    ui: &mut egui::Ui,
+    pal: IosPalette,
+    lang: ResolvedLanguage,
+    link: Option<&WirelessLink>,
+    is_open: bool,
+    is_ready: bool,
+    is_busy: bool,
+    intents: &mut Vec<UiIntent>,
+) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(if is_open { 0.0 } else { 26.0 });
+        let height = if is_open { 62.0 } else { 118.0 };
+        let has_picture = is_open && link.is_none_or(|l| l.picture == AirPlayLink::Live);
+        paint_iphone_hero_widget(ui, Vec2::new(height * 0.5, height), has_picture);
+        ui.add_space(if is_open { 6.0 } else { 12.0 });
+        let (title, subtitle) = headline(lang, link, is_open, is_ready);
+        ui.label(
+            RichText::new(title)
+                .size(19.0)
+                .strong()
+                .color(pal.text_primary),
+        );
+        ui.add_space(2.0);
+        ui.label(RichText::new(subtitle).size(12.8).color(pal.text_secondary));
+        ui.add_space(if is_open { 10.0 } else { 16.0 });
+        ui.add_enabled_ui(!is_busy, |ui| {
+            let (text, icon, style, intent) = if is_open {
+                (
+                    lang.pick("Ngắt kết nối", "Disconnect"),
+                    IosIcon::Disconnect,
+                    IosButtonStyle::Destructive,
+                    UiIntent::StopMirror,
+                )
+            } else {
+                (
+                    if is_busy {
+                        lang.pick("Đang mở…", "Opening…")
+                    } else {
+                        lang.pick("Kết nối", "Connect")
+                    },
+                    IosIcon::Phone,
+                    IosButtonStyle::Primary,
+                    UiIntent::StartMirror(HubMirrorRequest::AirPlay),
+                )
+            };
+            if ios_button(ui, text, Some(icon), style, Some(240.0), 46.0, pal).clicked() {
+                intents.push(intent);
+            }
+        });
+        ui.add_space(6.0);
+        let share = lang.pick("Gửi, nhận file", "Send and receive files");
+        let icon = Some(IosIcon::Upload);
+        if ios_button(ui, share, icon, IosButtonStyle::Subtle, None, 28.0, pal).clicked() {
+            intents.push(UiIntent::OpenTab(HubTab::Share));
+        }
+        ui.add_space(if is_open { 8.0 } else { 12.0 });
+    });
 }
 
 fn headline(

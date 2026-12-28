@@ -8,6 +8,8 @@ mod airplay_beacon;
 #[cfg(target_os = "windows")]
 mod ancs;
 #[cfg(target_os = "windows")]
+mod battery;
+#[cfg(target_os = "windows")]
 mod keep_awake;
 #[cfg(target_os = "windows")]
 mod notifications;
@@ -206,6 +208,10 @@ mod backend {
 
         fn phone_id(&self) -> Option<String> {
             self.peripheral.phone_id()
+        }
+
+        fn phone_battery(&self) -> Option<u8> {
+            self.peripheral.phone_battery()
         }
 
         fn supports_live_touch(&self) -> bool {

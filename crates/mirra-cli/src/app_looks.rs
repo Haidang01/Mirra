@@ -69,6 +69,24 @@ impl AppLooks {
         AppLook { name, icon }
     }
 
+    /// Identifier, name and icon of each app that the App Store has told about.
+    pub fn fetched(&self) -> Vec<(String, String, PathBuf)> {
+        let files = std::fs::read_dir(&self.folder).into_iter().flatten();
+        files
+            .flatten()
+            .filter_map(|file| {
+                let name = file.path();
+                let app_id = name.file_name()?.to_str()?.strip_suffix(".txt")?.to_owned();
+                let icon = self.folder.join(format!("{app_id}.png"));
+                if !is_app_id(&app_id) || !icon.exists() {
+                    return None;
+                }
+                let in_store = std::fs::read_to_string(name).ok()?;
+                Some((app_id, best_name("", &in_store), icon))
+            })
+            .collect()
+    }
+
     fn may_ask(&self, app_id: &str) -> bool {
         self.not_found.lock().is_ok_and(|not_found| {
             not_found
@@ -253,6 +271,24 @@ mod tests {
         assert!(address.as_str().ends_with("/x.png/192x192bb.png"));
         assert!(parse_answer(apple.as_bytes(), "a.c").unwrap().is_none());
         assert!(parse_answer(answer("example.com").as_bytes(), "a.b").is_err());
+    }
+
+    #[test]
+    fn lists_the_apps_it_knows() {
+        let folder = std::env::temp_dir().join(format!("mirra-fetched-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (file, text) in [
+            ("a.zalo.txt", "Zalo - Nhắn Gửi Yêu Thương"),
+            ("a.zalo.png", ""),
+            ("a.half.txt", "Không có hình"),
+            ("letter-4e-4.png", ""),
+        ] {
+            std::fs::write(folder.join(file), text).unwrap();
+        }
+        let known = AppLooks::new(folder.clone()).fetched();
+        let zalo = ("a.zalo".into(), "Zalo".into(), folder.join("a.zalo.png"));
+        assert_eq!(known, [zalo]);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2652,6 +2652,7 @@ dependencies = [
  "mirra-window",
  "reqwest",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2661,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "async-trait",
  "serde",
@@ -2673,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-diagnostics"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "mirra-core",
@@ -2689,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-input"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "arboard",
  "async-trait",
@@ -2705,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-ios"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "async-trait",
  "idevice",
@@ -2721,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-tui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "crossterm",
  "mirra-core",
@@ -2733,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-video"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -2757,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "mirra-window"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ab_glyph",
  "bytemuck",

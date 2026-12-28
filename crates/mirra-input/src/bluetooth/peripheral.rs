@@ -3,6 +3,7 @@
 //! Follows the service layout of IceScreen Touch (`HidPeripheral.cs`), Copyright (c) 2026
 //! Shin-plaster, MIT License (see `LICENSE-IceScreenTouch`). All Bluetooth calls run on one thread, in order.
 
+use super::battery::{Charge, Follower};
 use super::keep_awake::{KeepAwake, KeepAwakeTimer};
 use super::notifications::{Listener, PhoneNotifications};
 use super::reports;
@@ -50,6 +51,7 @@ pub struct HidPeripheral {
     commands: mpsc::Sender<Command>,
     connected: Arc<AtomicBool>,
     phone_id: Arc<Mutex<Option<String>>>,
+    charge: Charge,
 }
 
 fn bluetooth_error(e: windows::core::Error) -> MirraError {
@@ -67,7 +69,7 @@ fn check(error: windows::core::Result<BluetoothError>, what: &str) -> Result<()>
 }
 
 /// Full 128-bit form of a 16-bit Bluetooth UUID.
-fn uuid(short: u16) -> GUID {
+pub(super) fn uuid(short: u16) -> GUID {
     GUID::from_u128(((short as u128) << 96) | 0x0000_0000_0000_1000_8000_0080_5F9B_34FB)
 }
 
@@ -86,6 +88,8 @@ impl HidPeripheral {
         let thread_connected = Arc::clone(&connected);
         let phone_id = Arc::<Mutex<Option<String>>>::default();
         let thread_phone_id = Arc::clone(&phone_id);
+        let charge = Charge::default();
+        let thread_charge = charge.clone();
         // Weak, so that the event handlers do not keep the thread's inbox open.
         let events = commands.downgrade();
         let timer = commands.downgrade();
@@ -107,6 +111,7 @@ impl HidPeripheral {
                         inbox,
                         &thread_connected,
                         &thread_phone_id,
+                        &thread_charge,
                         &keep_awake,
                         &notifications,
                     );
@@ -122,6 +127,7 @@ impl HidPeripheral {
             commands,
             connected,
             phone_id,
+            charge,
         })
     }
 
@@ -131,6 +137,11 @@ impl HidPeripheral {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Percent of the phone that listens to touch reports.
+    pub fn phone_battery(&self) -> Option<u8> {
+        self.charge.percent().filter(|_| self.is_connected())
     }
 
     /// `true` while a paired phone listens to touch reports.
@@ -172,7 +183,8 @@ struct Server {
     providers: Vec<GattServiceProvider>,
     reports: Vec<(u8, GattLocalCharacteristic)>,
     phones: HashMap<String, Phone>,
-    /// Last logged connection interval, in steps of 1.25 ms.
+    /// Last known connection interval, in steps of 1.25 ms. Windows keeps an iPhone that went out
+    /// of reach as a listener, with an interval of zero.
     interval: Option<u16>,
     events: mpsc::WeakSender<Command>,
 }
@@ -395,10 +407,12 @@ impl Server {
         mut inbox: mpsc::Receiver<Command>,
         connected: &AtomicBool,
         phone_id: &Mutex<Option<String>>,
+        charge: &Charge,
         keep_awake: &KeepAwake,
         notifications: &PhoneNotifications,
     ) {
         let mut listener: Option<Listener> = None;
+        let mut follower: Option<Follower> = None;
         let mut missed_checks = 0;
         let mut awake = KeepAwakeTimer::new(Instant::now());
         while let Some(command) = inbox.blocking_recv() {
@@ -413,12 +427,18 @@ impl Server {
                 }
                 Command::SubscribersChanged => {}
                 Command::HealthCheck => {
-                    self.log_interval();
-                    if listener.is_none() {
+                    self.check_interval();
+                    if listener.is_none() && !self.is_out_of_reach() {
                         listener = self
                             .phone(reports::TOUCH_REPORT)
                             .and_then(|phone| device_id(&phone).ok())
                             .and_then(|id| notifications.listen(id));
+                    }
+                    if follower.is_none() && !self.is_out_of_reach() {
+                        follower = self
+                            .phone(reports::TOUCH_REPORT)
+                            .and_then(|phone| device_id(&phone).ok())
+                            .and_then(|id| charge.follow(id));
                     }
                     if self.is_published() || self.phone(reports::TOUCH_REPORT).is_some() {
                         missed_checks = 0;
@@ -441,7 +461,10 @@ impl Server {
                 }
             }
             let phone = self.phone(reports::TOUCH_REPORT);
-            let now = phone.is_some();
+            if phone.is_none() {
+                self.interval = None;
+            }
+            let now = phone.is_some() && !self.is_out_of_reach();
             // Windows names it "BluetoothLE#BluetoothLE<this PC>-<the phone>".
             *phone_id.lock().unwrap_or_else(PoisonError::into_inner) = phone
                 .and_then(|phone| device_id(&phone).ok())
@@ -449,6 +472,7 @@ impl Server {
             if connected.swap(now, Ordering::Relaxed) != now {
                 if !now {
                     listener = None;
+                    follower = None;
                     // The next connection has to ask for the fast interval again.
                     self.phones.clear();
                 }
@@ -507,19 +531,32 @@ impl Server {
         paired
     }
 
+    fn is_out_of_reach(&self) -> bool {
+        self.interval == Some(0)
+    }
+
     /// The phone decides how often it listens, whatever we asked for.
-    fn log_interval(&mut self) {
+    fn check_interval(&mut self) {
+        if self.phones.is_empty() {
+            // Looked up anew after this; until then nothing is known.
+            return;
+        }
         let interval = self.phones.values().find_map(|phone| {
             let (device, _) = phone._fast.as_ref()?;
             let units = device.GetConnectionParameters().ok()?.ConnectionInterval();
             units.ok()
         });
-        if interval.is_some() && interval != self.interval {
-            self.interval = interval;
-            info!(
+        if interval == self.interval {
+            return;
+        }
+        self.interval = interval;
+        match interval {
+            Some(0) => info!("Bluetooth control: the iPhone is out of reach"),
+            Some(steps) => info!(
                 "Bluetooth control: the iPhone listens every {} ms",
-                f32::from(interval.unwrap_or_default()) * 1.25
-            );
+                f32::from(steps) * 1.25
+            ),
+            None => {}
         }
     }
 

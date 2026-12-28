@@ -1,30 +1,16 @@
-use crate::gpu::SHADER_WGSL;
+use crate::gpu::{phone_pipeline, PhoneFrame, Uniforms};
 use crate::hub::{
     configure_vietnamese_fonts, draw_ios_control_hub, FileBridgeSubTab, FileBridgeUiState,
     HubDoctorSummary, HubTab, MergedDevice, SpotLesson, TouchLink, UiIntent, WirelessLink,
 };
 use crate::ios_ui::{apply_ios_visuals, IosPalette};
-use crate::layout::PhoneFrameLayout;
-use bytemuck::{Pod, Zeroable};
+use crate::turn::Pose;
 use chrono::Utc;
 use mirra_core::config::UiThemeMode;
 use mirra_core::{MirraConfig, ShareView, WifiShare};
 use mirra_diagnostics::{CheckLayer, CheckStatus, DiagnosticCheck, DiagnosticReport, FixAction};
 use std::path::Path;
 use wgpu::util::DeviceExt;
-
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
-struct ChassisUniforms {
-    aspect: f32,
-    is_nv12: f32,
-    surface_is_srgb: f32,
-    hover_close: f32,
-    body_rect: [f32; 4],
-    screen_rect: [f32; 4],
-    flags: [f32; 4],
-    extra: [f32; 4],
-}
 
 fn create_headless_gpu() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -172,7 +158,10 @@ fn render_hub_shot(
     let pal = IosPalette::new(theme, is_glass);
     apply_ios_visuals(&ctx, pal);
 
-    let mut cfg = MirraConfig::default();
+    let mut cfg = MirraConfig {
+        phone_model: Some("iPhone15,3".into()),
+        ..Default::default()
+    };
     if std::env::var_os("MIRRA_LANG").is_some() {
         cfg.language = mirra_core::AppLanguage::Auto;
     }
@@ -188,6 +177,12 @@ fn render_hub_shot(
         ..Default::default()
     };
 
+    let mut snapshot = mirra_core::TelemetryTracker::new().snapshot();
+    (snapshot.frame_width, snapshot.frame_height) = (1170, 2532);
+    snapshot.bitrate_kbps = 4120;
+    snapshot.decode_ms = 3.5;
+    snapshot.input_rtt_ms = 12.0;
+
     let mut renderer = egui_wgpu::Renderer::new(device, format, None, 1, false);
 
     let share = sample_share(&out_path.to_string_lossy());
@@ -197,6 +192,24 @@ fn render_hub_shot(
         p if p.contains("learn-check") => SpotLesson::Check((0.4, 0.4)),
         _ => SpotLesson::NoPhone,
     };
+    let update = match out_path.to_string_lossy() {
+        p if p.contains("update") => {
+            let release = mirra_core::update::Release {
+                version: mirra_core::update::Version::parse("0.0.3").unwrap(),
+                page: String::new(),
+                setup_url: String::new(),
+                setup_size: 1,
+                setup_sha256: String::new(),
+            };
+            if p.contains("loading") {
+                mirra_core::update::Update::Loading(release, 45)
+            } else {
+                mirra_core::update::Update::Available(release)
+            }
+        }
+        _ => mirra_core::update::Update::Latest,
+    };
+    cfg.customize_notifications = out_path.to_string_lossy().contains("custom");
     cfg.reconnect_automatically = out_path.to_string_lossy().contains("learn");
 
     // Run 3 layout passes so egui settles widths & uploads its font atlas on pass #1
@@ -228,7 +241,7 @@ fn render_hub_shot(
                 None,
                 link,
                 phone_live,
-                None,
+                link.is_some().then_some(&snapshot),
                 None,
                 None,
                 false,
@@ -237,6 +250,7 @@ fn render_hub_shot(
                 &mut files_state,
                 &share,
                 lesson,
+                (&update, true),
                 &["Speakers (Realtek(R) Audio)".to_string()],
                 &mut cfg,
                 &mut intents,
@@ -323,9 +337,17 @@ fn render_iphone_chassis_shot(
     let y1 = (sh as f32 * 0.969).round() as u32;
     let (cw, ch) = ((x1 - x0).max(2), (y1 - y0).max(2));
     let screen = image::imageops::crop_imm(&img, x0, y0, cw, ch).to_image();
-    render_phone(device, queue, &screen, 1120, false, 0.0)
-        .save(out_path)
-        .expect("save chassis png");
+    render_phone(
+        device,
+        queue,
+        &screen,
+        1120,
+        &PhoneFrame::new(None, None),
+        0.0,
+        None,
+    )
+    .save(out_path)
+    .expect("save chassis png");
     println!(
         "Rendered clean HiDPI iPhone Pro chassis: {}",
         out_path.display()
@@ -338,13 +360,13 @@ fn render_phone(
     queue: &wgpu::Queue,
     screen: &image::RgbaImage,
     long_edge: u32,
-    is_glass: bool,
+    frame: &PhoneFrame,
     orientation: f32,
+    pose: Option<Pose>,
 ) -> image::RgbaImage {
     let (cw, ch) = screen.dimensions();
     let screen_rgba = screen.as_raw();
-    let layout = PhoneFrameLayout::new();
-    let aspect = PhoneFrameLayout::ideal_portrait_aspect(393, 852);
+    let aspect = frame.layout.ideal_portrait_aspect(cw, ch);
     let short_edge = (long_edge as f64 * aspect).round() as u32;
     let (out_w, out_h) = if orientation > 0.5 {
         (long_edge, short_edge)
@@ -352,11 +374,6 @@ fn render_phone(
         (short_edge, long_edge)
     };
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("shot_chassis_shader"),
-        source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
-    });
 
     let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -394,37 +411,7 @@ fn render_phone(
         ],
     });
 
-    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[&bgl],
-        push_constant_ranges: &[],
-    });
-
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: Some(&pl),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview: None,
-        cache: None,
-    });
+    let pipeline = phone_pipeline(device, &bgl, format, pose.is_some());
 
     let make_tex = |w, h, fmt| {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -473,26 +460,16 @@ fn render_phone(
         ..Default::default()
     });
 
-    let uniforms = ChassisUniforms {
+    // Straight alpha for the PNG, and no close badge.
+    let uniforms = Uniforms {
         aspect: out_w as f32 / out_h as f32,
-        is_nv12: 0.0,
         surface_is_srgb: 1.0,
-        hover_close: 0.0, // Pure hardware look — no close badge overlap!
-        body_rect: [
-            layout.body_x0,
-            layout.body_y0,
-            layout.body_x1,
-            layout.body_y1,
-        ],
-        screen_rect: [
-            layout.screen_x0,
-            layout.screen_y0,
-            layout.screen_x1,
-            layout.screen_y1,
-        ],
-        // Straight alpha directly for clean PNG!
-        flags: [0.0, if is_glass { 1.0 } else { 0.0 }, 0.0, 0.0],
         extra: [orientation, if cw > ch { 1.0 } else { 0.0 }, 0.0, 0.0],
+        ..Uniforms::for_frame(frame)
+    };
+    let uniforms = match pose {
+        Some(pose) => uniforms.turned(frame, pose).expect("back is known"),
+        None => uniforms,
     };
     let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
@@ -573,16 +550,9 @@ fn render_phone(
     image::RgbaImage::from_raw(out_w, out_h, rgba).expect("phone picture size")
 }
 
-/// Renders the phone frame over a stand-in desktop to `target/phone-frames`.
-#[test]
-#[ignore]
-fn capture_phone_frames() {
-    let (device, queue) = create_headless_gpu();
-    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone-frames");
-    std::fs::create_dir_all(&out_dir).unwrap();
-
-    // A start screen: colorful wallpaper with rows of icons.
-    let home = image::RgbaImage::from_fn(664, 1440, |x, y| {
+/// A start screen: colorful wallpaper with rows of icons.
+fn home_screen() -> image::RgbaImage {
+    image::RgbaImage::from_fn(664, 1440, |x, y| {
         let (u, v) = (x as f32 / 664.0, y as f32 / 1440.0);
         let (col, row) = (x % 160, y % 170);
         if y > 150 && y < 1100 && (32..128).contains(&col) && (30..126).contains(&row) {
@@ -595,7 +565,18 @@ fn capture_phone_frames() {
             (250.0 - 150.0 * v) as u8,
             255,
         ])
-    });
+    })
+}
+
+/// Renders the phone frame over a stand-in desktop to `target/phone-frames`.
+#[test]
+#[ignore]
+fn capture_phone_frames() {
+    let (device, queue) = create_headless_gpu();
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone-frames");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let home = home_screen();
     let page = image::RgbaImage::from_fn(664, 1440, |_, y| {
         let is_text = y % 44 < 6 && y > 200;
         image::Rgba(if is_text { [60, 60, 64, 255] } else { [255; 4] })
@@ -607,15 +588,43 @@ fn capture_phone_frames() {
         let v = base + stripe;
         [v, v + 8.0, v + 20.0]
     };
-    for (name, screen, is_glass, orientation, long_edge) in [
-        ("home", &home, true, 0.0, 740),
-        ("page", &page, true, 0.0, 740),
-        ("black", &black, true, 0.0, 740),
-        ("landscape", &home, true, 1.0, 740),
-        ("small", &home, true, 0.0, 420),
-        ("titanium", &home, false, 0.0, 740),
+    for (name, screen, model, color, orientation, long_edge) in [
+        ("home", &home, "iPhone15,3", None, 0.0, 740),
+        ("page", &page, "iPhone15,3", Some("silver"), 0.0, 740),
+        ("black", &black, "iPhone15,3", Some("deep_purple"), 0.0, 740),
+        ("landscape", &home, "iPhone15,3", None, 1.0, 740),
+        ("small", &home, "iPhone15,3", None, 0.0, 420),
+        ("large", &home, "iPhone15,3", Some("gold"), 0.0, 1400),
+        ("iphone-se", &page, "iPhone14,6", None, 0.0, 740),
+        ("iphone-11", &home, "iPhone12,1", Some("red"), 0.0, 740),
+        (
+            "iphone-15-pro",
+            &home,
+            "iPhone16,1",
+            Some("natural"),
+            0.0,
+            740,
+        ),
+        ("iphone-17", &page, "iPhone18,3", Some("lavender"), 0.0, 740),
+        (
+            "iphone-17-pro",
+            &home,
+            "iPhone18,1",
+            Some("cosmic_orange"),
+            0.0,
+            740,
+        ),
     ] {
-        let phone = render_phone(&device, &queue, screen, long_edge, is_glass, orientation);
+        let frame = PhoneFrame::new(Some(model), color);
+        let phone = render_phone(
+            &device,
+            &queue,
+            screen,
+            long_edge,
+            &frame,
+            orientation,
+            None,
+        );
         let (w, h) = phone.dimensions();
         // Dark desktop on the left, light desktop on the right.
         let picture = image::RgbImage::from_fn(w * 2, h, |x, y| {
@@ -624,6 +633,55 @@ fn capture_phone_frames() {
             let a = p[3] as f32 / 255.0;
             image::Rgb(std::array::from_fn(|i| {
                 (p[i] as f32 * a + back[i] * (1.0 - a)) as u8
+            }))
+        });
+        picture.save(out_dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// Renders the phone from all sides to `target/phone-turned`.
+#[test]
+#[ignore]
+fn capture_turned_phone() {
+    let (device, queue) = create_headless_gpu();
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone-turned");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let home = home_screen();
+    let poses = [
+        (0.0, 0.0),
+        (8.0, 0.0),
+        (40.0, -10.0),
+        (90.0, 0.0),
+        (150.0, -20.0),
+        (180.0, 0.0),
+        (215.0, 15.0),
+        (270.0, 0.0),
+        (-35.0, -50.0),
+        (20.0, 70.0),
+    ];
+    for (name, color, orientation) in [
+        ("space-black", None, 0.0),
+        ("silver", Some("silver"), 0.0),
+        ("gold", Some("gold"), 0.0),
+        ("deep-purple", Some("deep_purple"), 0.0),
+        ("landscape", None, 2.0),
+    ] {
+        let frame = PhoneFrame::new(Some("iPhone15,3"), color);
+        let phones = poses.map(|(yaw, pitch): (f32, f32)| {
+            let pose = Pose {
+                yaw: yaw.to_radians(),
+                pitch: pitch.to_radians(),
+            };
+            render_phone(&device, &queue, &home, 760, &frame, orientation, Some(pose))
+        });
+        let (w, h) = phones[0].dimensions();
+        let picture = image::RgbImage::from_fn(w * 5, h * 2, |x, y| {
+            let p = phones[(x / w + y / h * 5) as usize]
+                .get_pixel(x % w, y % h)
+                .0;
+            let a = f32::from(p[3]) / 255.0;
+            image::Rgb(std::array::from_fn(|i| {
+                (f32::from(p[i]) * a + 205.0 * (1.0 - a)) as u8
             }))
         });
         picture.save(out_dir.join(format!("{name}.png"))).unwrap();
@@ -1140,6 +1198,14 @@ fn capture_home_screens() {
         touch,
         pin: pin.map(str::to_string),
         receiver_name: "Mirra".into(),
+        model: Some("iPhone15,3".into()),
+        about: mirra_core::PhoneFacts {
+            name: Some("Minh's iPhone".into()),
+            ios: Some("26.2".into()),
+            ios_build: Some("23C55".into()),
+            address: Some("192.168.1.24".into()),
+        },
+        battery: Some(78),
     };
     let shots = [
         ("1-start", HubTab::Home, None),
@@ -1168,11 +1234,20 @@ fn capture_home_screens() {
             HubTab::Home,
             Some(link(Live, TouchLink::Unavailable, None)),
         ),
+        (
+            "5-live-update",
+            HubTab::Home,
+            Some(link(Live, TouchLink::Ready, None)),
+        ),
+        ("1-start-update-loading", HubTab::Home, None),
+        ("7-settings-update", HubTab::Settings, None),
         ("7-settings", HubTab::Settings, None),
         ("7-learn-connect", HubTab::Settings, None),
         ("7-learn-start", HubTab::Settings, None),
         ("7-learn-click", HubTab::Settings, None),
         ("7-learn-check", HubTab::Settings, None),
+        ("7-settings-custom", HubTab::Settings, None),
+        ("7-notification-apps", HubTab::NotificationApps, None),
         ("8-cable", HubTab::Devices, None),
         ("9-files", HubTab::Files, None),
         ("10-share-off", HubTab::Share, None),
@@ -1189,7 +1264,9 @@ fn capture_home_screens() {
                 &device,
                 &queue,
                 480.0,
-                if *tab == HubTab::Settings {
+                if name.ends_with("settings-update") {
+                    2100.0
+                } else if *tab == HubTab::Settings {
                     1500.0
                 } else if name.ends_with("busy") {
                     1000.0

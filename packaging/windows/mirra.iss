@@ -7,7 +7,7 @@
 ;   - Stages full LICENSE-MIT, LICENSE-APACHE and THIRD-PARTY-NOTICES.txt
 
 #ifndef AppVersion
-  #define AppVersion "0.0.1"
+  #define AppVersion "0.0.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist\stage"
@@ -73,12 +73,35 @@ Name: "{userdesktop}\Mirra"; Filename: "{app}\mirra.exe"; Tasks: desktopicon; Co
 
 [Run]
 Filename: "{app}\mirra.exe"; Description: "Launch Mirra now"; Flags: nowait postinstall skipifsilent
+; Mirra updates itself with /SILENT /UPDATE=1
+Filename: "{app}\mirra.exe"; Flags: nowait skipifnotsilent; Check: IsUpdate
 
 [Code]
 const
   EnvKey = 'Environment';
   OwnershipKey = 'Software\Mirra';
   OwnedPathValue = 'OwnedPathEntry';
+  // Held by Mirra while it runs (single_instance.rs)
+  RunningMutex = 'Local\MirraControlHub';
+  LongestWait = 20000;
+
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function InitializeSetup: Boolean;
+var
+  Waited: Integer;
+begin
+  Waited := 0;
+  while IsUpdate and CheckForMutexes(RunningMutex) and (Waited < LongestWait) do
+  begin
+    Sleep(200);
+    Waited := Waited + 200;
+  end;
+  Result := True;
+end;
 
 function NormalizeDir(Dir: string): string;
 begin

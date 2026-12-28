@@ -117,7 +117,7 @@ impl AfterDrop {
             }
             if try_again && is_listed_first {
                 if let Some(spots) = config().screen_mirroring_spots {
-                    brought_back = self.bring_back(spots).await;
+                    brought_back = self.is_in_reach().await && self.bring_back(spots).await;
                 }
             }
         }
@@ -125,15 +125,36 @@ impl AfterDrop {
 
     /// Asks for the picture once the iPhone takes touches, if it comes soon.
     async fn wait_for_iphone(&self) {
-        let arrives = async {
+        if self.arrives().await {
+            self.wish.notify_one();
+        }
+    }
+
+    /// Whether the iPhone takes touches, now or soon. An iPhone that was carried away loses the
+    /// picture and Bluetooth together, and needs a moment when it is back.
+    async fn is_in_reach(&self) -> bool {
+        if self.input.is_connected() == Some(true) {
+            return true;
+        }
+        info!("The iPhone is out of Bluetooth reach, waiting for it");
+        let is_back = self.arrives().await;
+        if !is_back {
+            info!("Mirroring was not started: the iPhone did not come back");
+        }
+        is_back
+    }
+
+    async fn arrives(&self) -> bool {
+        let connects = async {
             while self.input.is_connected() != Some(true) {
                 sleep(pause(500)).await;
             }
         };
-        if timeout(ARRIVING, arrives).await.is_ok() {
+        let is_there = timeout(ARRIVING, connects).await.is_ok();
+        if is_there {
             sleep(SETTLING).await;
-            self.wish.notify_one();
         }
+        is_there
     }
 
     async fn pause_music(&self) {
@@ -447,6 +468,17 @@ mod tests {
         test.phone.connected.store(true, Ordering::Relaxed);
         assert_eq!(test.done().await, BROUGHT_BACK[1..]);
         assert!(test.done().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn waits_for_an_iphone_that_was_carried_away() {
+        let test = Test::start(true, false).await;
+        test.phone.connected.store(false, Ordering::Relaxed);
+        assert!(test.drop_picture().await.is_empty());
+        test.wish.notify_one();
+        assert!(test.done().await.is_empty());
+        test.phone.connected.store(true, Ordering::Relaxed);
+        assert_eq!(test.done().await, BROUGHT_BACK[1..]);
     }
 
     #[tokio::test]

@@ -474,6 +474,24 @@ fn setup_initial(conn: &mut RaopConnection, dict: &plist::Dictionary) -> Option<
         .and_then(|v| v.as_string())
         .unwrap_or("None");
 
+    #[cfg(feature = "video")]
+    if let Some(model) = dict.get("model").and_then(|v| v.as_string()) {
+        conn.phone_model = Some(model.to_owned());
+    }
+    #[cfg(feature = "video")]
+    {
+        let said = |key: &str| {
+            let text = dict.get(key).and_then(|v| v.as_string())?.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        };
+        conn.phone_facts = crate::raop::video::PhoneFacts {
+            name: said("name"),
+            os_version: said("osVersion"),
+            os_build: said("osBuildVersion"),
+            address: Some(conn.remote_socket.ip()),
+        };
+    }
+
     // Capture FairPlay encryption keys for video.
     // The audio connection provides ekey (72 bytes, FairPlay-encrypted) + eiv (16 bytes).
     // The video connection (separate RTSP session) reads them from shared state.
@@ -973,6 +991,8 @@ fn setup_stream_video(
         if let Some(key) = conn.phone_key.filter(|_| conn.pin_verified) {
             vh.phone_verified(&key);
         }
+        vh.phone_model(conn.phone_model.as_deref());
+        vh.phone_facts(conn.phone_facts.clone());
         let session = vh.video_init();
         let live = crate::raop::screen_pin::LiveStream::start(&conn.shared.live_streams);
         let task = tokio::spawn(async move {

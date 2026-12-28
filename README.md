@@ -35,7 +35,8 @@ No jailbreak, no app on the iPhone, free.
 - Paste text from the PC to the iPhone with `Ctrl+V`.
 
 **Notifications and files**
-- Shows iPhone notifications on Windows. Click one to open its app on the iPhone.
+- Shows the name, model, iOS version and battery of the connected iPhone.
+- Shows iPhone notifications on Windows. Click one to open its app on the iPhone. In **Settings**, turn them off, or choose **Custom** to pick the apps that may notify, blur the text or the sender of an app until the pointer is on the notification, hide all texts, or move them to another place on the screen.
 - Sends photos and files both ways over Wi-Fi, through a page that Mirra opens in Safari on the iPhone. Drop files on the iPhone window, or open **Send and receive files**.
 
 **Connection**
@@ -45,9 +46,13 @@ No jailbreak, no app on the iPhone, free.
 - Works on some Wi-Fi networks that block device discovery, because the PC also sends its address over Bluetooth.
 - Keeps the iPhone from locking itself while mirroring, until you have not used it from the PC for 30 minutes.
 
+**Updates**
+- Tells you when there is a new version. One click downloads it, replaces the old one, and opens Mirra again. Settings and paired iPhones stay.
+
 **Look**
 - Vietnamese and English, dark and light.
-- An optional glass style for the app and the iPhone frame.
+- The window looks like your iPhone: its size, buttons and corners follow the model, and you pick its color.
+- An optional glass style for the app.
 
 ## Requirements
 
@@ -69,6 +74,8 @@ To use Mirra without installing it, download the **`-portable.zip`** file, extra
 
 Mirra starts in Vietnamese. For English, open **Cài đặt > Ngôn ngữ > English**.
 
+**Updating:** when a new version is out, Mirra shows an **Update** button on its start page. You never have to remove the old version. Version 0.0.1 does not have the button yet: quit it, then open the new installer once. With the portable version, copy the new files over the old ones.
+
 To remove Mirra, use **Settings > Apps** in Windows. Your settings stay in `%LOCALAPPDATA%\Mirra` until you delete that folder.
 
 ## First connection
@@ -81,7 +88,7 @@ To remove Mirra, use **Settings > Apps** in Windows. Your settings stay in `%LOC
 
 After that, click **Connect** on the PC and choose **Mirra** under Screen Mirroring on the iPhone. To skip that step too, turn on *Get the picture automatically* in Settings.
 
-Once connected, the main window hides and only the iPhone stays on the screen. To change settings, click the Mirra icon next to the clock. Closing the main window does not disconnect the iPhone; to quit, right-click the icon.
+Once connected, the main window hides and only the iPhone stays on the screen. To change settings, right-click the iPhone's screen for Mirra's menu (**Keep on top** pins the iPhone above other windows), or click the Mirra icon next to the clock. Closing the main window does not disconnect the iPhone; to quit, right-click the icon.
 
 **Typing Vietnamese:** on the iPhone, add the **Vietnamese Telex** layout for the hardware keyboard, and keep Mirra set to Telex (the default). Press `Ctrl+Space` to switch the iPhone keyboard when you want to type English.
 
@@ -94,6 +101,7 @@ These work while the iPhone window is selected.
 | Tap, drag | Left button |
 | Scroll | Wheel |
 | Pinch to zoom | `Ctrl` + wheel |
+| Mirra's menu, with Keep on top | Right button (can be changed in Settings) |
 | Home Screen | `Esc`, middle button, or `Ctrl+Shift+H` |
 | App switcher | `Ctrl+Shift+A` |
 | Lock | `Ctrl+Shift+L` |
@@ -104,6 +112,7 @@ These work while the iPhone window is selected.
 | Resize the window | `Ctrl` `+`, `Ctrl` `-`, or drag an edge |
 | Move the window | Drag the iPhone frame, or `Alt` + drag |
 | Rotate 90° | `Ctrl+Shift+R` |
+| Look at the phone from all sides | `Shift` + drag (iPhone 14 Pro Max only for now) |
 | Keep the window on top | `Ctrl+Shift+T` |
 | Take a screenshot | `Ctrl+Shift+S` (saved in `Pictures\Mirra`) |
 | Show picture statistics | `Ctrl+Shift+F` |
@@ -137,7 +146,8 @@ The log is in `%LOCALAPPDATA%\Mirra\logs\mirra.log`. Look through it before you 
 - Picture, sound, and typing go directly between the iPhone and the PC, not through a server.
 - Files also go directly between the two, but not encrypted. Their page has an address that is hard to guess, is only open while you use it, and closes after 30 unused minutes. Use it on Wi-Fi you trust.
 - For notifications, Mirra asks the App Store for the name and icon of each app, once per app. Apple only gets the app's identifier, never the notification.
-- Settings and pairing keys stay in `%LOCALAPPDATA%\Mirra`. If you delete `airplay_pairing.json` there, every iPhone has to enter the PIN again.
+- Twice a day while it runs, Mirra asks GitHub for the newest version. GitHub sees your IP address, as with any web page, and nothing about you or your iPhone. You can turn this off at the end of **Settings**.
+- Settings, pairing keys, and the list of apps that have notified stay in `%LOCALAPPDATA%\Mirra`. If you delete `airplay_pairing.json` there, every iPhone has to enter the PIN again.
 - No ads and no data collection.
 
 ## Build from source

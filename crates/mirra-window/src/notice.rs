@@ -31,6 +31,11 @@ impl AirPlayNotices {
         status.link == AirPlayLink::Live && !status.screen_off
     }
 
+    /// The phone that mirrors, or did last, for example `iPhone15,3`.
+    pub(crate) fn phone_model(&self) -> Option<String> {
+        self.status.borrow().model.clone()
+    }
+
     /// The phone still listens, but shows nothing.
     pub(crate) fn is_screen_off(&self) -> bool {
         let status = self.status.borrow();

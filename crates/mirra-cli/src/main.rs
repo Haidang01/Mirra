@@ -6,6 +6,7 @@ mod app_looks;
 mod cmd_connect;
 mod cmd_probe;
 mod cmd_setup;
+mod firewall;
 mod gui_backend;
 mod hotswap;
 mod logging;
@@ -15,6 +16,7 @@ mod session_recovery;
 #[cfg(target_os = "windows")]
 mod single_instance;
 mod toasts;
+mod updates;
 mod wifi_share;
 
 use crate::cmd_connect::{run_airplay, run_bluetooth_check, run_demo_session, run_device_mirror};
@@ -353,14 +355,24 @@ fn run_app() -> Result<()> {
                 Some(claim) => claim,
                 None => return Ok(()),
             };
+            toasts::list_earlier_apps();
+            updates::tidy_up();
             let callbacks = Arc::new(CliHubCallbacks::new(rt.handle().clone()));
-            if let Err(e) = run_control_hub_app(config, callbacks, rt.handle().clone()) {
+            if let Err(e) = run_control_hub_app(config, callbacks.clone(), rt.handle().clone()) {
                 let loc = mirra_core::localize_error(&e);
                 let sanitized = mirra_diagnostics::redact_sensitive(&loc.cli_text());
                 if !launched_from_cli {
                     show_windows_startup_error_dialog(&sanitized);
                 }
                 return Err(e.into());
+            }
+            if let Some(setup) = callbacks.chosen_update() {
+                // The files of the program are free once it has ended.
+                rt.shutdown_timeout(Duration::from_secs(3));
+                if let Err(e) = updates::install(&setup) {
+                    show_windows_startup_error_dialog(&format!("{e:#}"));
+                    return Err(e);
+                }
             }
             Ok(())
         }

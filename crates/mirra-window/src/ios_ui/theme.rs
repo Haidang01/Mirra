@@ -43,13 +43,14 @@ impl IosPalette {
         if solid.is_dark {
             Self {
                 is_glass,
-                shell_bg: Color32::from_rgb(8, 10, 18).gamma_multiply(0.47),
-                shell_border: white(70),
-                card_bg: white(14),
-                card_border: white(30),
-                hairline: white(26),
-                tile_bg: white(20),
-                tile_hover: white(44),
+                // `glass::paint_backlight` paints the night behind everything.
+                shell_bg: Color32::TRANSPARENT,
+                shell_border: white(60),
+                card_bg: white(11),
+                card_border: white(26),
+                hairline: white(20),
+                tile_bg: white(16),
+                tile_hover: white(36),
                 text_secondary: Color32::from_rgb(200, 206, 218),
                 text_tertiary: Color32::from_rgb(168, 175, 190),
                 accent_text: Color32::from_rgb(110, 184, 255),
@@ -84,7 +85,7 @@ impl IosPalette {
     /// How strongly surfaces catch the light.
     pub(super) fn glow(&self) -> f32 {
         if self.is_dark {
-            1.0
+            0.7
         } else {
             1.7
         }

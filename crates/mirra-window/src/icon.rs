@@ -29,15 +29,26 @@ pub const TILE_COLORS: [[u8; 3]; 8] = [
 
 /// A square PNG picture with the round corners of an iPhone icon.
 pub fn rounded(picture: &[u8]) -> image::ImageResult<Vec<u8>> {
+    let mut picture = read_png(picture)?;
+    round_corners(&mut picture);
+    to_png(&picture)
+}
+
+/// A PNG picture in `size`, smoother than when the screen shrinks it.
+pub(crate) fn small_picture(picture: &[u8], size: u32) -> image::ImageResult<image::RgbaImage> {
+    let filter = image::imageops::FilterType::Triangle;
+    let picture = read_png(picture)?;
+    Ok(image::imageops::resize(&picture, size, size, filter))
+}
+
+fn read_png(picture: &[u8]) -> image::ImageResult<image::RgbaImage> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(picture), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(1024);
     limits.max_image_height = Some(1024);
     reader.limits(limits);
-    let mut picture = reader.decode()?.into_rgba8();
-    round_corners(&mut picture);
-    to_png(&picture)
+    Ok(reader.decode()?.into_rgba8())
 }
 
 /// A PNG picture of `letter` on a colored tile.

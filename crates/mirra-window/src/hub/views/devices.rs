@@ -504,7 +504,7 @@ pub(super) fn draw_live_controls(
 
         let gap = 8.0;
         let tile_w = ((ui.available_width() - gap * 3.0) / 4.0).max(74.0);
-        let tile_h = 62.0;
+        let tile_h = 53.0;
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;

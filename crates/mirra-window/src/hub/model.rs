@@ -1,10 +1,11 @@
 use super::tray::TrayAction;
 use crate::MirrorWindowOptions;
 use mirra_core::control_center::Spot;
+use mirra_core::update::Release;
 use mirra_core::{
     AirPlayLink, ConnectionType, FileBridgeOverview, HardwareButton, InputBackend, MediaFilter,
-    MediaItem, MirraConfig, MirraError, RemoteFileEntry, Result, TelemetryTracker,
-    TransferProgress, TransferSummary, VideoFrame, WifiShare,
+    MediaItem, MirraConfig, MirraError, NotificationApp, PhoneFacts, RemoteFileEntry, Result,
+    TelemetryTracker, TransferProgress, TransferSummary, VideoFrame, WifiShare,
 };
 use mirra_diagnostics::{DiagnosticReport, FixAction};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -355,8 +356,27 @@ pub trait HubBackendCallbacks: Send + Sync + 'static {
     fn reveal_developer_mode(&self, config: &MirraConfig) -> Result<String>;
     fn run_doctor(&self, config: &MirraConfig) -> HubDoctorSummary;
     fn apply_doctor_fix(&self, action: &FixAction) -> Result<String>;
+    /// Shows how a notification looks at the chosen place.
+    fn show_sample_notification(&self, _config: &MirraConfig, _app: Option<&NotificationApp>) {}
     /// Opens the web page through which an iPhone on the same Wi-Fi fetches and sends files.
     fn open_wifi_share(&self, share: Arc<WifiShare>, config: &MirraConfig) -> Result<()>;
+    /// A version newer than this one.
+    fn find_update(&self) -> Result<Option<Release>> {
+        Ok(None)
+    }
+    /// Downloads the installer and tells the percentage on the way.
+    fn load_update(
+        &self,
+        _release: &Release,
+        _on_progress: &(dyn Fn(u8) + Sync),
+    ) -> Result<PathBuf> {
+        Err(MirraError::Other("updates are not supported".into()))
+    }
+    /// `false` for a portable copy, which the user replaces.
+    fn installs_updates(&self) -> bool {
+        false
+    }
+    fn install_after_quit(&self, _setup: PathBuf) {}
     fn list_audio_devices(&self) -> Vec<String> {
         Vec::new()
     }
@@ -555,6 +575,12 @@ pub(super) enum HubEvent {
     },
     MediaThumbBatchFinished,
     MediaTempReady(std::result::Result<PathBuf, String>),
+    UpdateChecked {
+        by_user: bool,
+        found: std::result::Result<Option<Release>, String>,
+    },
+    UpdateProgress(u8),
+    UpdateLoaded(std::result::Result<PathBuf, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,6 +593,8 @@ pub(crate) enum HubTab {
     Files,
     Doctor,
     Settings,
+    /// Which iPhone apps may notify, opened from the settings.
+    NotificationApps,
 }
 
 /// How far the wireless connection has come.
@@ -577,6 +605,10 @@ pub(crate) struct WirelessLink {
     pub(crate) touch: TouchLink,
     /// Name to pick on the iPhone.
     pub(crate) receiver_name: String,
+    /// What the phone calls itself, for example `iPhone15,3`.
+    pub(crate) model: Option<String>,
+    pub(crate) about: PhoneFacts,
+    pub(crate) battery: Option<u8>,
 }
 
 impl WirelessLink {
@@ -643,11 +675,18 @@ pub(crate) enum UiIntent {
     ToggleMiniMode,
     RefreshAudioDevices,
     SaveConfig,
+    /// The user chose a place for the notifications.
+    TryNotificationPlace,
+    /// Shows how notifications of this app look.
+    TryNotificationOf(NotificationApp),
     /// Starts to learn where Screen Mirroring is, or starts over.
     LearnSpot,
     ConfirmSpot,
     StopLearning,
     ResetConfig,
+    CheckForUpdate,
+    InstallUpdate,
+    OpenReleasePage,
     // --- Native File & Media Bridge ---
     RefreshFileBridge,
     SetFileBridgeTransport(mirra_core::FileBridgeTransportMode),

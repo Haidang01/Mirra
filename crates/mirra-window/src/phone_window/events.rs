@@ -23,6 +23,27 @@ fn resize_cursor(direction: Option<ResizeDirection>) -> CursorIcon {
 }
 
 impl PhoneWindow {
+    /// The iPhone's gesture for going back.
+    pub(crate) fn swipe_back(&self) {
+        // Starts at the left edge of what the phone shows, which is another edge of the phone
+        // itself in landscape.
+        let size = self.options.ios_logical_size;
+        let (shown, height) = if self.last_frame_landscape {
+            (self.orientation, size.width.min(size.height))
+        } else {
+            (PhoneOrientation::Portrait, size.width.max(size.height))
+        };
+        let at = |x| {
+            let view = Point::new(x, height as f64 * 0.5);
+            PhoneFrameLayout::view_to_ios(view, size, shown)
+        };
+        self.input_dispatcher.send(InputCommand::Drag {
+            from: at(4.0),
+            to: at(180.0),
+            duration_ms: 140,
+        });
+    }
+
     /// Handles a `WindowEvent` directed at this phone window.
     /// Returns `true` if the user requested closing this phone window.
     pub(crate) fn handle_event(&mut self, event: WindowEvent) -> bool {
@@ -49,12 +70,17 @@ impl PhoneWindow {
             WindowEvent::Focused(false) => {
                 // Release any active press when window loses focus so iPhone touch never sticks
                 self.release_touch();
+                self.end_turn();
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x, position.y);
+                if self.turn.is_some() {
+                    self.move_turn();
+                    return false;
+                }
 
                 let hit = self.hit_test(position.x, position.y);
                 let new_hover_close = if hit == ChassisHit::CloseButton {
@@ -81,14 +107,12 @@ impl PhoneWindow {
                     | ChassisHit::MuteSwitch
                     | ChassisHit::VolumeUp
                     | ChassisHit::VolumeDown
-                    | ChassisHit::PowerLock => CursorIcon::Pointer,
+                    | ChassisHit::PowerLock
+                    | ChassisHit::HomeButton => CursorIcon::Pointer,
                     ChassisHit::BezelDrag => CursorIcon::Grab,
                     _ => CursorIcon::Default,
                 };
-                if cursor != self.last_cursor {
-                    self.last_cursor = cursor;
-                    self.window.set_cursor(cursor);
-                }
+                self.set_cursor(cursor);
                 if visual_changed {
                     self.window.request_redraw();
                 }
@@ -106,10 +130,27 @@ impl PhoneWindow {
                     }
                 }
             }
+            // Where the mouse is means nothing on a turned phone.
+            WindowEvent::MouseInput { state, button, .. } if self.turn.is_some() => {
+                match (button, state) {
+                    (MouseButton::Left, ElementState::Pressed) => _ = self.begin_turn(),
+                    (MouseButton::Left, ElementState::Released) => self.end_turn(),
+                    _ => {}
+                }
+            }
+            WindowEvent::MouseWheel { .. } if self.turn.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     if self.modifiers.alt_key() {
                         let _ = self.window.drag_window();
+                        return false;
+                    }
+
+                    let hit = self.hit_test(self.cursor_pos.0, self.cursor_pos.1);
+                    if self.modifiers.shift_key()
+                        && !matches!(hit, ChassisHit::Outside | ChassisHit::CloseButton)
+                        && self.begin_turn()
+                    {
                         return false;
                     }
 
@@ -120,10 +161,13 @@ impl PhoneWindow {
                         return false;
                     }
 
-                    match self.hit_test(self.cursor_pos.0, self.cursor_pos.1) {
+                    match hit {
                         ChassisHit::CloseButton => {
                             self.shutdown();
                             return true;
+                        }
+                        ChassisHit::HomeButton => {
+                            self.press_hardware_button(HardwareButton::Home);
                         }
                         ChassisHit::MuteSwitch => {
                             self.pressed_button = 4.0;
@@ -210,30 +254,16 @@ impl PhoneWindow {
                 }
                 (MouseButton::Right, ElementState::Pressed) => {
                     match self.options.right_click_action {
-                        RightClickAction::EdgeSwipeBack => {
-                            // Starts at the left edge of what the phone shows, which is another
-                            // edge of the phone itself in landscape.
-                            let size = self.options.ios_logical_size;
-                            let (shown, height) = if self.last_frame_landscape {
-                                (self.orientation, size.width.min(size.height))
-                            } else {
-                                (PhoneOrientation::Portrait, size.width.max(size.height))
-                            };
-                            let at = |x| {
-                                let view = Point::new(x, height as f64 * 0.5);
-                                PhoneFrameLayout::view_to_ios(view, size, shown)
-                            };
-                            self.input_dispatcher.send(InputCommand::Drag {
-                                from: at(4.0),
-                                to: at(180.0),
-                                duration_ms: 140,
-                            });
-                        }
+                        RightClickAction::EdgeSwipeBack => self.swipe_back(),
                         RightClickAction::Home => {
                             self.press_hardware_button(HardwareButton::Home);
                         }
-                        RightClickAction::None => {}
+                        // Opens when the button is let go, or that would choose an entry.
+                        RightClickAction::Menu | RightClickAction::None => {}
                     }
+                }
+                (MouseButton::Right, ElementState::Released) => {
+                    self.wants_menu = self.options.right_click_action == RightClickAction::Menu;
                 }
                 (MouseButton::Middle, ElementState::Pressed) => {
                     self.press_hardware_button(HardwareButton::Home);
@@ -459,6 +489,7 @@ impl PhoneWindow {
                 self.refresh_title();
 
                 let present_t0 = Instant::now();
+                let pose = self.turned_pose();
                 let hud_lines = if self.hud_overlay_enabled {
                     Some(self.hud_lines.as_slice())
                 } else {
@@ -467,7 +498,8 @@ impl PhoneWindow {
                 let notice = self.options.airplay.as_ref().and_then(|a| a.current());
                 let scale_factor = self.window.scale_factor() as f32;
                 match self.gpu.render(
-                    self.layout,
+                    &self.frame,
+                    pose,
                     self.orientation,
                     self.hover_close,
                     self.hover_button,

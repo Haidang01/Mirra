@@ -10,7 +10,7 @@ use crate::hevc::HevcDecoder;
 use crate::wmf::{WmfCodec, WmfDecoderOptions, WmfVideoDecoder};
 use bytes::Bytes;
 use mirra_core::{
-    AirPlayLink, AirPlayStatus, PixelFormat, SessionState, TelemetryTracker, VideoFrame,
+    AirPlayLink, AirPlayStatus, PhoneFacts, PixelFormat, SessionState, TelemetryTracker, VideoFrame,
 };
 use shairplay::{PacketKind, VideoHandler, VideoPacket, VideoSession};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -45,6 +45,37 @@ impl VideoHandler for MirraAirPlayVideoHandler {
         // Told together with the picture that follows at once.
         self.status.send_if_modified(|s| {
             s.phone = Some(key);
+            false
+        });
+    }
+
+    fn phone_model(&self, model: Option<&str>) {
+        info!("The phone that mirrors is {model:?}");
+        self.status.send_if_modified(|s| {
+            s.model = model.map(Into::into);
+            false
+        });
+    }
+
+    fn phone_facts(&self, facts: shairplay::PhoneFacts) {
+        info!(
+            "The phone that mirrors has iOS {:?} ({:?}) and {} name",
+            facts.os_version,
+            facts.os_build,
+            if facts.name.is_some() { "a" } else { "no" }
+        );
+        self.status.send_if_modified(|s| {
+            s.about = PhoneFacts {
+                name: facts.name,
+                ios: facts.os_version,
+                ios_build: facts.os_build,
+                address: facts
+                    .address
+                    .map(|address| address.to_canonical())
+                    // The long ones tell the user nothing.
+                    .filter(|address| address.is_ipv4())
+                    .map(|address| address.to_string()),
+            };
             false
         });
     }

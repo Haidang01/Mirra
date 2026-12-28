@@ -3,11 +3,12 @@ mod resize;
 mod screenshot;
 
 use crate::edge_swipe::{self, EdgePress};
-use crate::gpu::GpuRenderer;
+use crate::gpu::{GpuRenderer, PhoneFrame};
 use crate::icon::with_app_icon;
 use crate::input_dispatch::{InputCommand, OrderedInputDispatcher};
 use crate::layout::{ChassisHit, PhoneFrameLayout, PhoneOrientation};
 use crate::scheduler::{FramePacer, FrameReadyNotifier};
+use crate::turn::{self, Pose, Turn};
 use crate::MirrorWindowOptions;
 use mirra_core::control_center::{self, Spot};
 use mirra_core::{
@@ -47,7 +48,7 @@ const CONTROL_CENTER: Duration = Duration::from_millis(900);
 /// multi-window Mirra Control Hub GUI).
 pub(crate) struct PhoneWindow {
     pub(crate) options: MirrorWindowOptions,
-    pub(super) layout: PhoneFrameLayout,
+    pub(super) frame: PhoneFrame,
     pub(super) frame_rx: watch::Receiver<Option<VideoFrame>>,
     pub(super) frame_notifier: FrameReadyNotifier,
     pub(super) shutdown_tx: watch::Sender<bool>,
@@ -79,8 +80,11 @@ pub(crate) struct PhoneWindow {
     left_press: Option<PressState>,
     /// Where the upright phone was last clicked without a drag.
     pub(crate) last_click: Option<Spot>,
+    wants_menu: bool,
     /// A press near an edge of the screen, until it is clear what it is.
     pub(super) edge_press: Option<EdgePress>,
+    /// The user turns the phone around to look at it. The iPhone is not touched meanwhile.
+    pub(super) turn: Option<Turn>,
     rt_handle: Handle,
     pub(crate) always_on_top: bool,
     pub(crate) orientation: PhoneOrientation,
@@ -111,7 +115,11 @@ impl PhoneWindow {
     ) -> Result<Self> {
         let init_long = options.default_height.clamp(MIN_LONG_EDGE, MAX_LONG_EDGE);
         let orientation = PhoneOrientation::Portrait;
-        let (init_w, init_h) = PhoneFrameLayout::window_size_for_orientation(
+        let frame = PhoneFrame::new(
+            options.phone_model.as_deref(),
+            options.phone_color.as_deref(),
+        );
+        let (init_w, init_h) = frame.layout.window_size_for_orientation(
             options.ios_logical_size,
             init_long,
             orientation,
@@ -144,9 +152,7 @@ impl PhoneWindow {
         if !resize::install(&win, &resize_state) {
             warn!("Could not lock the phone window's aspect ratio while resizing");
         }
-        let mut gpu =
-            pollster::block_on(GpuRenderer::new(Arc::clone(&win), options.present_policy))?;
-        gpu.is_glass = options.glass_frame;
+        let gpu = pollster::block_on(GpuRenderer::new(Arc::clone(&win), options.present_policy))?;
         telemetry.set_gpu_adapter(gpu.adapter_name());
         let refresh_hz = win
             .current_monitor()
@@ -190,7 +196,7 @@ impl PhoneWindow {
             long_edge_logical: init_long,
             resize_state,
             options,
-            layout: PhoneFrameLayout::new(),
+            frame,
             frame_rx,
             frame_notifier,
             shutdown_tx,
@@ -221,7 +227,9 @@ impl PhoneWindow {
             modifiers: ModifiersState::empty(),
             left_press: None,
             last_click: None,
+            wants_menu: false,
             edge_press: None,
+            turn: None,
             rt_handle: rt_handle.clone(),
             hover_close: 0.0,
             hover_button: 0.0,
@@ -352,22 +360,60 @@ impl PhoneWindow {
         self.window.set_outer_position(PhysicalPosition::new(x, y));
     }
 
-    pub(crate) fn set_glass_frame(&mut self, is_glass: bool) {
-        if self.gpu.is_glass != is_glass {
-            self.gpu.is_glass = is_glass;
-            self.window.request_redraw();
+    pub(crate) fn set_frame_color(&mut self, color: Option<&str>) {
+        if self.options.phone_color.as_deref() != color {
+            self.options.phone_color = color.map(Into::into);
+            self.update_frame();
         }
     }
 
+    /// What the user's own iPhone is, once it told.
+    pub(crate) fn own_model(&self) -> Option<String> {
+        let airplay = self.options.airplay.as_ref()?;
+        airplay.is_known_phone().then(|| airplay.phone_model())?
+    }
+
+    /// Makes the window look like the iPhone that mirrors, as soon as that is known.
+    pub(super) fn update_frame(&mut self) {
+        let model = self.options.airplay.as_ref().and_then(|a| a.phone_model());
+        if model.is_some() {
+            self.options.phone_model = model;
+        }
+        let frame = PhoneFrame::new(
+            self.options.phone_model.as_deref(),
+            self.options.phone_color.as_deref(),
+        );
+        if self.frame == frame {
+            return;
+        }
+        let has_new_shape = self.frame.layout != frame.layout;
+        self.frame = frame;
+        if has_new_shape {
+            info!("The window looks like an {}", frame.phone.name);
+            // The same mouse position may mean another spot on the phone.
+            self.release_touch();
+            self.sync_resize_limits();
+            self.set_long_edge(self.long_edge_logical);
+        }
+        self.window.request_redraw();
+    }
+
     pub(crate) fn toggle_always_on_top(&mut self) -> bool {
-        self.always_on_top = !self.always_on_top;
+        self.keep_on_top(!self.always_on_top);
+        self.always_on_top
+    }
+
+    pub(crate) fn keep_on_top(&mut self, is_on: bool) {
+        if self.always_on_top == is_on {
+            return;
+        }
+        self.always_on_top = is_on;
         self.window.set_window_level(if self.always_on_top {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
         });
         info!("Always-on-top: {}", self.always_on_top);
-        self.always_on_top
     }
 
     pub(crate) fn set_orientation(&mut self, new_orient: PhoneOrientation) {
@@ -380,7 +426,7 @@ impl PhoneWindow {
         self.sync_resize_limits();
         // A wide landscape phone can be longer than the monitor is high.
         self.long_edge_logical = self.long_edge_logical.min(self.max_long_edge());
-        let (w, h) = PhoneFrameLayout::window_size_for_orientation(
+        let (w, h) = self.frame.layout.window_size_for_orientation(
             self.frame_portrait_size,
             self.long_edge_logical,
             new_orient,
@@ -437,6 +483,59 @@ impl PhoneWindow {
         }
     }
 
+    /// Starts to turn the phone around. `false` when it is not known from behind.
+    pub(super) fn begin_turn(&mut self) -> bool {
+        if self.frame.phone.back.is_none() {
+            return false;
+        }
+        self.release_touch();
+        let turn = Turn::grab(self.turn.as_ref(), self.cursor_pos, Instant::now());
+        self.turn = Some(turn);
+        self.set_cursor(CursorIcon::Grabbing);
+        self.window.request_redraw();
+        true
+    }
+
+    pub(super) fn move_turn(&mut self) {
+        let size = self.window.inner_size();
+        if let Some(turn) = &mut self.turn {
+            turn.drag(self.cursor_pos, f64::from(size.width.min(size.height)));
+            self.window.request_redraw();
+        }
+    }
+
+    pub(super) fn end_turn(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.release(Instant::now());
+            self.set_cursor(CursorIcon::Default);
+            self.window.request_redraw();
+        }
+    }
+
+    /// How to draw the phone now, or `None` for the front. Asks for the next picture by itself
+    /// while the phone swings back.
+    pub(super) fn turned_pose(&mut self) -> Option<Pose> {
+        let turn = self.turn.as_ref()?;
+        let pose = turn.pose(Instant::now());
+        if pose.is_none() {
+            self.turn = None;
+        } else if !turn.is_held() {
+            let window = Arc::clone(&self.window);
+            self.rt_handle.spawn(async move {
+                tokio::time::sleep(turn::STEP).await;
+                window.request_redraw();
+            });
+        }
+        pose
+    }
+
+    pub(super) fn set_cursor(&mut self, cursor: CursorIcon) {
+        if cursor != self.last_cursor {
+            self.last_cursor = cursor;
+            self.window.set_cursor(cursor);
+        }
+    }
+
     /// Takes a press that may become a swipe from an edge. `false` when it cannot.
     pub(super) fn begin_edge_press(&mut self) -> bool {
         let is_turned_by_hand = self.orientation.is_landscape() != self.last_frame_landscape;
@@ -467,7 +566,7 @@ impl PhoneWindow {
 
     pub(super) fn cursor_view(&self) -> Point {
         let window = self.window.inner_size();
-        self.layout.window_to_view(
+        self.frame.layout.window_to_view(
             self.cursor_pos,
             (window.width, window.height),
             self.options.ios_logical_size,
@@ -493,7 +592,7 @@ impl PhoneWindow {
 
     fn set_long_edge(&mut self, long_edge: f64) {
         self.long_edge_logical = long_edge;
-        let (w, h) = PhoneFrameLayout::window_size_for_orientation(
+        let (w, h) = self.frame.layout.window_size_for_orientation(
             self.frame_portrait_size,
             self.long_edge_logical,
             self.orientation,
@@ -503,7 +602,7 @@ impl PhoneWindow {
 
     /// Current window `width / height`.
     fn window_aspect(&self) -> f64 {
-        let (w, h) = PhoneFrameLayout::window_size_for_orientation(
+        let (w, h) = self.frame.layout.window_size_for_orientation(
             self.frame_portrait_size,
             10_000.0,
             self.orientation,
@@ -533,6 +632,11 @@ impl PhoneWindow {
         );
     }
 
+    /// Whether the user asked for Mirra's menu, once after each time.
+    pub(crate) fn take_menu_request(&mut self) -> bool {
+        std::mem::take(&mut self.wants_menu)
+    }
+
     /// Phone length to remember, once after each time the user changed the size.
     pub(crate) fn take_changed_height(&self) -> Option<f64> {
         self.resize_state
@@ -542,7 +646,7 @@ impl PhoneWindow {
 
     pub(super) fn window_to_ios(&self, wx: f64, wy: f64) -> Option<Point> {
         let sz = self.window.inner_size();
-        self.layout.window_to_ios(
+        self.frame.layout.window_to_ios(
             wx,
             wy,
             sz.width,
@@ -554,7 +658,7 @@ impl PhoneWindow {
 
     pub(super) fn window_to_ios_clamped(&self, wx: f64, wy: f64) -> Point {
         let sz = self.window.inner_size();
-        self.layout.window_to_ios_clamped(
+        self.frame.layout.window_to_ios_clamped(
             wx,
             wy,
             sz.width,
@@ -566,13 +670,15 @@ impl PhoneWindow {
 
     pub(super) fn hit_test(&self, wx: f64, wy: f64) -> ChassisHit {
         let sz = self.window.inner_size();
-        self.layout
+        self.frame
+            .layout
             .hit_test(wx, wy, sz.width, sz.height, self.orientation)
     }
 
     pub(super) fn resize_direction(&self, wx: f64, wy: f64) -> Option<ResizeDirection> {
         let sz = self.window.inner_size();
-        self.layout
+        self.frame
+            .layout
             .resize_direction(wx, wy, sz.width, sz.height, self.orientation)
     }
 
@@ -765,6 +871,7 @@ impl PhoneWindow {
                 }
             }
             self.last_uploaded_id = Some(candidate_id);
+            self.update_frame();
             let now = Instant::now();
             if let Some(decoded_at) = frame.meta.decoded_at {
                 self.telemetry.record_queue_wait(
@@ -797,7 +904,7 @@ impl PhoneWindow {
                 self.set_orientation(turned);
             }
             if aspect_changed && !resized_for_orient {
-                let (w, h) = PhoneFrameLayout::window_size_for_orientation(
+                let (w, h) = self.frame.layout.window_size_for_orientation(
                     self.frame_portrait_size,
                     self.long_edge_logical,
                     self.orientation,
@@ -892,6 +999,10 @@ impl ApplicationHandler<()> for StandaloneMirrorApp {
         if let Some(phone) = &mut self.phone {
             if phone.id() == window_id {
                 let close = phone.handle_event(event);
+                if phone.take_menu_request() {
+                    // The menu belongs to the main app, which is not there.
+                    phone.swipe_back();
+                }
                 if let Some(height) = phone.take_changed_height() {
                     let mut config = MirraConfig::load_or_default();
                     config.default_phone_height = height;

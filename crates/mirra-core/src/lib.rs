@@ -13,10 +13,13 @@ pub mod i18n;
 pub mod input;
 pub mod known_phones;
 pub mod network_stats;
+pub mod notification_apps;
+pub mod phone_models;
 pub mod platform_paths;
 pub mod pool;
 pub mod session_epoch;
 pub mod telemetry;
+pub mod update;
 pub mod video;
 pub mod vietnamese;
 pub mod wifi_share;
@@ -28,7 +31,7 @@ pub use adaptive::{
     HostAdaptiveController, PressureClass, RollingPressureSignals, StreamingProfile,
     VfrFreezeDetector, WorkloadClassifier, WorkloadMode, WorkloadSignals,
 };
-pub use airplay_status::{AirPlayLink, AirPlayStatus};
+pub use airplay_status::{AirPlayLink, AirPlayStatus, PhoneFacts};
 pub use audio_control::{AudioControlState, LiveAudioController};
 pub use av_sync::{
     parse_rtcp_sr_ntp_rtp, AvSyncDecision, AvSyncEngine, AvSyncState, AvSyncTracker, ClockAnchor,
@@ -55,6 +58,8 @@ pub use known_phones::{KnownPhones, PhoneTrust};
 pub use network_stats::{
     classify_network_health, NetworkHealthClass, RtcpReportMetrics, RtpNetworkStats,
 };
+pub use notification_apps::{NotificationApp, NotificationApps, NotificationDetail};
+pub use phone_models::{Earpiece, MetalFinish, PhoneBack, PhoneColor, PhoneModel};
 pub use pool::{FrameBufferPool, PooledBytes};
 pub use session_epoch::{
     backend_streaming_caps, BackendStreamingCaps, SessionEpochGuard, SourceQualityControl,

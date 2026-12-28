@@ -215,7 +215,7 @@ fn subscribe(
     succeeded(status, "subscribing")
 }
 
-fn succeeded(status: GattCommunicationStatus, what: &str) -> Result<()> {
+pub(super) fn succeeded(status: GattCommunicationStatus, what: &str) -> Result<()> {
     match status {
         GattCommunicationStatus::Success => Ok(()),
         GattCommunicationStatus::AccessDenied => {

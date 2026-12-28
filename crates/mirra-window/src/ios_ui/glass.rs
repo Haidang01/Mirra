@@ -101,17 +101,61 @@ pub fn flat(rect: Rect, radius: f32, fill: Color32, pal: IosPalette) -> Shape {
     glass_shape(rect, radius, fill, pal.glow() * 0.8)
 }
 
+/// A deep blue that only lets a hint of the desktop through, so that text stays easy to read and
+/// a bright desktop does not turn it gray.
+fn paint_night(painter: &Painter, rect: Rect) {
+    const OPACITY: f32 = 0.93;
+    let top = Color32::from_rgb(19, 25, 40).gamma_multiply(OPACITY);
+    let bottom = Color32::from_rgb(8, 10, 16).gamma_multiply(OPACITY);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Light that shows through the window from above, so the glass has something to bend.
 pub fn paint_backlight(painter: &Painter, rect: Rect, pal: IosPalette) {
-    let glows = [
-        (Vec2::new(0.12, 0.02), 0.75, pal.accent),
-        (Vec2::new(0.98, 0.42), 0.62, Color32::from_rgb(150, 92, 255)),
-        (Vec2::new(0.18, 1.0), 0.6, Color32::from_rgb(20, 190, 190)),
+    if pal.is_dark {
+        paint_night(painter, rect);
+    }
+    // One cool light from above in the dark. More colors mix with the desktop into mud there.
+    let night = [
+        (
+            Vec2::new(0.5, -0.12),
+            0.62,
+            0.20,
+            Color32::from_rgb(64, 120, 255),
+        ),
+        (
+            Vec2::new(1.05, 1.05),
+            0.5,
+            0.07,
+            Color32::from_rgb(60, 150, 255),
+        ),
     ];
-    for (at, size, color) in glows {
+    let day = [
+        (Vec2::new(0.12, 0.02), 0.75, 0.13, pal.accent),
+        (
+            Vec2::new(0.98, 0.42),
+            0.62,
+            0.13,
+            Color32::from_rgb(150, 92, 255),
+        ),
+        (
+            Vec2::new(0.18, 1.0),
+            0.6,
+            0.13,
+            Color32::from_rgb(20, 190, 190),
+        ),
+    ];
+    let glows = if pal.is_dark { &night[..] } else { &day[..] };
+    for &(at, size, alpha, color) in glows {
         let center = rect.lerp_inside(at);
         let radius = rect.height() * size;
-        let alpha = if pal.is_dark { 0.20 } else { 0.13 };
         let mut mesh = Mesh::default();
         // Three rings make the light fall off softly instead of in a cone.
         const SLICES: u32 = 48;

@@ -19,4 +19,20 @@ pub struct AirPlayStatus {
     pub pin: Option<String>,
     /// Key of the phone that mirrors, or did last.
     pub phone: Option<String>,
+    /// What that phone is, for example `iPhone15,3`.
+    pub model: Option<String>,
+    pub about: PhoneFacts,
+}
+
+/// What a phone tells about itself when it starts to mirror. The name is the user's own, so it
+/// stays out of the log.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PhoneFacts {
+    pub name: Option<String>,
+    /// For example `26.2`.
+    pub ios: Option<String>,
+    /// For example `23C55`.
+    pub ios_build: Option<String>,
+    /// On the network that both share.
+    pub address: Option<String>,
 }

@@ -1,8 +1,9 @@
 use crate::layout::{PhoneFrameLayout, PhoneOrientation};
 use crate::notice::Notice;
 use crate::scheduler::PresentModePolicy;
+use crate::turn::{Pose, Solid};
 use bytemuck::{Pod, Zeroable};
-use mirra_core::{ColorRange, MirraError, PixelFormat, Result, VideoFrame};
+use mirra_core::{ColorRange, MirraError, PhoneColor, PhoneModel, PixelFormat, Result, VideoFrame};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -16,18 +17,132 @@ use winit::window::Window;
 /// - Deep OLED black bezel + anti-aliased rounded screen cutout
 /// - Subtle top-right close badge on hover
 pub(crate) const SHADER_WGSL: &str = include_str!("shaders/chassis.wgsl");
+/// The phone seen from all sides. Needs [`SHADER_WGSL`] in front of it.
+const TURNED_WGSL: &str = include_str!("shaders/turned.wgsl");
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
-struct Uniforms {
-    aspect: f32,
-    is_nv12: f32,
-    surface_is_srgb: f32,
-    hover_close: f32,
-    body_rect: [f32; 4],
-    screen_rect: [f32; 4],
-    flags: [f32; 4],
-    extra: [f32; 4],
+pub(crate) struct Uniforms {
+    pub aspect: f32,
+    pub is_nv12: f32,
+    pub surface_is_srgb: f32,
+    pub hover_close: f32,
+    pub body_rect: [f32; 4],
+    pub screen_rect: [f32; 4],
+    pub flags: [f32; 4],
+    pub extra: [f32; 4],
+    pub metal: [f32; 4],
+    pub shape: [f32; 4],
+    pub left_top: [f32; 4],
+    pub left_right: [f32; 4],
+    pub lines: [f32; 4],
+    pub turn: [f32; 4],
+    pub glass: [f32; 4],
+    pub plateau: [f32; 4],
+    pub bump: [f32; 4],
+    pub lens_a: [f32; 4],
+    pub lens_b: [f32; 4],
+    pub small: [f32; 4],
+}
+
+/// How the phone around the screen looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PhoneFrame {
+    pub layout: PhoneFrameLayout,
+    pub phone: &'static PhoneModel,
+    pub color: &'static PhoneColor,
+}
+
+impl PhoneFrame {
+    pub fn new(model: Option<&str>, color: Option<&str>) -> Self {
+        let phone = PhoneModel::find(model);
+        Self {
+            layout: PhoneFrameLayout::new(phone),
+            phone,
+            color: phone.color(color),
+        }
+    }
+}
+
+impl Uniforms {
+    /// Everything that depends on the phone; the rest is zero.
+    pub fn for_frame(frame: &PhoneFrame) -> Self {
+        let l = &frame.layout;
+        let [red, green, blue] = frame.color.metal.map(|c| f32::from(c) / 255.0);
+        let [mute, up, down] = l.left;
+        let (camera_start, camera_end) = l.camera_control.unwrap_or_default();
+        Self {
+            body_rect: [l.body_x0, l.body_y0, l.body_x1, l.body_y1],
+            screen_rect: [l.screen_x0, l.screen_y0, l.screen_x1, l.screen_y1],
+            metal: [red, green, blue, frame.phone.finish as u8 as f32],
+            shape: [
+                l.screen_radius,
+                l.per_mm,
+                frame.phone.earpiece as u8 as f32,
+                if frame.phone.has_mute_switch {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
+            left_top: [mute.0, mute.1, up.0, up.1],
+            left_right: [down.0, down.1, l.side_button.0, l.side_button.1],
+            lines: [camera_start, camera_end, l.antennas.0, l.antennas.1],
+            ..Self::zeroed()
+        }
+    }
+
+    /// Shows the phone turned. `None` for one whose back is not known.
+    pub fn turned(self, frame: &PhoneFrame, pose: Pose) -> Option<Self> {
+        let back = frame.phone.back?;
+        let [red, green, blue] = frame
+            .phone
+            .back_color(frame.color)?
+            .map(|c| f32::from(c) / 255.0);
+        let (width, height) = frame.phone.body;
+        // From the top left corner behind to the middle in front.
+        let at = |(x, y): (f32, f32)| [width / 2.0 - x, y - height / 2.0];
+        let pair = |a, b| {
+            let ([ax, ay], [bx, by]) = (at(a), at(b));
+            [ax, ay, bx, by]
+        };
+        let long = 0.5 / frame.layout.per_mm - 0.6;
+        let is_upright = self.extra[0] < 0.5;
+        // The long side of the window is 1, the short side follows from its shape.
+        let short = long * self.aspect.min(1.0 / self.aspect.max(0.01));
+        let solid = Solid {
+            half: if is_upright {
+                (width / 2.0, height / 2.0)
+            } else {
+                (height / 2.0, width / 2.0)
+            },
+            radius: frame.phone.screen_radius + (width - frame.phone.screen.0) / 2.0,
+            thickness: back.thickness,
+            bump: back.lens_height,
+            window: if is_upright {
+                (short, long)
+            } else {
+                (long, short)
+            },
+        };
+        let (middle, size) = back.plateau;
+        let [middle_x, middle_y] = at(middle);
+        Some(Self {
+            turn: [pose.yaw, pose.pitch, pose.depth(), pose.zoom(&solid)],
+            glass: [red, green, blue, back.thickness],
+            plateau: [middle_x, middle_y, size.0 / 2.0, size.1 / 2.0],
+            bump: [
+                back.plateau_radius,
+                back.plateau_height,
+                back.lens_radius,
+                back.lens_height,
+            ],
+            lens_a: pair(back.lenses[0], back.lenses[1]),
+            lens_b: pair(back.lenses[2], back.flash),
+            small: pair(back.lidar, back.microphone),
+            ..self
+        })
+    }
 }
 
 struct HudOverlayState {
@@ -43,13 +158,13 @@ struct HudOverlayState {
 }
 
 pub struct GpuRenderer {
-    /// Glass frame around the screen instead of titanium.
-    pub(crate) is_glass: bool,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// Only there while the phone is turned.
+    turned_pipeline: Option<wgpu::RenderPipeline>,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform_buf: wgpu::Buffer,
@@ -185,11 +300,6 @@ impl GpuRenderer {
         };
         surface.configure(&device, &config);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mirra_iphone_chassis_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
-        });
-
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mirra_bind_group_layout"),
             entries: &[
@@ -215,37 +325,7 @@ impl GpuRenderer {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mirra_pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mirra_video_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = phone_pipeline(&device, &bind_group_layout, config.format, false);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mirra_linear_sampler"),
@@ -254,16 +334,11 @@ impl GpuRenderer {
             ..Default::default()
         });
 
-        let l = PhoneFrameLayout::new();
         let uniforms = Uniforms {
             aspect: config.width as f32 / config.height.max(1) as f32,
-            is_nv12: 0.0,
             surface_is_srgb: if config.format.is_srgb() { 1.0 } else { 0.0 },
-            hover_close: 0.0,
-            body_rect: [l.body_x0, l.body_y0, l.body_x1, l.body_y1],
-            screen_rect: [l.screen_x0, l.screen_y0, l.screen_x1, l.screen_y1],
             flags: [if premultiplied { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
-            extra: [0.0, 0.0, 0.0, 0.0],
+            ..Uniforms::for_frame(&PhoneFrame::new(None, None))
         };
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mirra_uniforms"),
@@ -287,9 +362,9 @@ impl GpuRenderer {
             queue,
             config,
             pipeline,
+            turned_pipeline: None,
             bind_group_layout,
             sampler,
-            is_glass: false,
             uniform_buf,
             rgba_texture,
             y_texture,
@@ -434,7 +509,8 @@ impl GpuRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
-        layout: PhoneFrameLayout,
+        frame: &PhoneFrame,
+        pose: Option<Pose>,
         orientation: PhoneOrientation,
         hover_close: f32,
         hover_button: f32,
@@ -463,21 +539,9 @@ impl GpuRenderer {
                 0.0
             },
             hover_close,
-            body_rect: [
-                layout.body_x0,
-                layout.body_y0,
-                layout.body_x1,
-                layout.body_y1,
-            ],
-            screen_rect: [
-                layout.screen_x0,
-                layout.screen_y0,
-                layout.screen_x1,
-                layout.screen_y1,
-            ],
             flags: [
                 if self.premultiplied { 1.0 } else { 0.0 },
-                if self.is_glass { 1.0 } else { 0.0 },
+                0.0,
                 hover_button,
                 pressed_button,
             ],
@@ -491,7 +555,27 @@ impl GpuRenderer {
                 },
                 self.lcd_stripes,
             ],
+            ..Uniforms::for_frame(frame)
         };
+        let turned = pose.and_then(|pose| uniforms.turned(frame, pose));
+        if turned.is_none() {
+            self.turned_pipeline = None;
+        } else if self.turned_pipeline.is_none() {
+            let start = std::time::Instant::now();
+            self.turned_pipeline = Some(phone_pipeline(
+                &self.device,
+                &self.bind_group_layout,
+                self.config.format,
+                true,
+            ));
+            tracing::debug!("Ready to turn the phone after {:?}", start.elapsed());
+        }
+        // They would stay in front of the phone and not turn with it.
+        let (hud_lines, notice) = match turned {
+            Some(_) => (None, None),
+            None => (hud_lines, notice),
+        };
+        let uniforms = turned.unwrap_or(uniforms);
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
@@ -534,7 +618,7 @@ impl GpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            rpass.set_pipeline(&self.pipeline);
+            rpass.set_pipeline(self.turned_pipeline.as_ref().unwrap_or(&self.pipeline));
             rpass.set_bind_group(0, &self.bind_group, &[]);
             rpass.draw(0..6, 0..1);
         }
@@ -583,16 +667,16 @@ impl GpuRenderer {
                 let logical_h = self.config.height as f32 / ppp;
                 let (x0, y0, x1, y1) = match orientation {
                     PhoneOrientation::Portrait => (
-                        layout.screen_x0,
-                        layout.screen_y0,
-                        layout.screen_x1,
-                        layout.screen_y1,
+                        frame.layout.screen_x0,
+                        frame.layout.screen_y0,
+                        frame.layout.screen_x1,
+                        frame.layout.screen_y1,
                     ),
                     PhoneOrientation::LandscapeLeft | PhoneOrientation::LandscapeRight => (
-                        layout.screen_y0,
-                        layout.screen_x0,
-                        layout.screen_y1,
-                        layout.screen_x1,
+                        frame.layout.screen_y0,
+                        frame.layout.screen_x0,
+                        frame.layout.screen_y1,
+                        frame.layout.screen_x1,
                     ),
                 };
                 let phone_screen = egui::Rect::from_min_max(
@@ -773,6 +857,54 @@ fn tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// Draws the phone over the whole window: flat, or `turned` to any side.
+pub(crate) fn phone_pipeline(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    turned: bool,
+) -> wgpu::RenderPipeline {
+    let (source, entry_point) = if turned {
+        ([SHADER_WGSL, TURNED_WGSL].concat().into(), "fs_turned")
+    } else {
+        (SHADER_WGSL.into(), "fs_main")
+    };
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("mirra_phone_shader"),
+        source: wgpu::ShaderSource::Wgsl(source),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("mirra_pipeline_layout"),
+        bind_group_layouts: &[bind_group_layout],
+        push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mirra_phone_pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(entry_point),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
 fn create_frame_textures(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -856,17 +988,19 @@ fn create_frame_textures(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use wgpu::naga;
 
     #[test]
     fn phone_shader_is_valid() {
-        let module = naga::front::wgsl::parse_str(include_str!("shaders/chassis.wgsl"))
-            .expect("shader parses");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .expect("shader is valid");
+        for source in [SHADER_WGSL.to_string(), [SHADER_WGSL, TURNED_WGSL].concat()] {
+            let module = naga::front::wgsl::parse_str(&source).expect("shader parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("shader is valid");
+        }
     }
 }

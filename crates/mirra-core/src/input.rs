@@ -88,6 +88,11 @@ pub trait InputBackend: Send + Sync {
         None
     }
 
+    /// Charge of that phone in percent, if it tells.
+    fn phone_battery(&self) -> Option<u8> {
+        None
+    }
+
     /// Returns true if the phone itself turns typed keys into Vietnamese. Each key must then reach
     /// it at once, not after a Windows input method has finished the word.
     fn phone_composes_text(&self) -> bool {

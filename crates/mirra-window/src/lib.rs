@@ -10,9 +10,11 @@ mod layout;
 mod notice;
 mod phone_window;
 mod pointer;
+pub mod popup;
 pub mod scheduler;
 #[cfg(test)]
 mod screenshot_gen;
+mod turn;
 mod wheel_scroll;
 
 use crate::phone_window::{PhoneWindow, StandaloneMirrorApp, StandaloneMirrorPending};
@@ -28,6 +30,7 @@ use tokio::sync::watch;
 use winit::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
 
 pub use notice::AirPlayNotices;
+pub use popup::Popup;
 
 pub use hub::{
     run_control_hub_app, HubBackendCallbacks, HubDeviceEntry, HubDoctorSummary, HubMirrorLaunch,
@@ -42,8 +45,10 @@ pub struct MirrorWindowOptions {
     pub enable_clipboard_sync: bool,
     pub default_height: f64,
     pub always_on_top: bool,
-    /// Glass frame around the screen instead of titanium.
-    pub glass_frame: bool,
+    /// Which iPhone the window looks like until the phone tells what it is.
+    pub phone_model: Option<String>,
+    /// Color of its frame.
+    pub phone_color: Option<String>,
     pub present_policy: PresentModePolicy,
     pub streaming_profile: StreamingProfile,
     pub av_sync: Option<AvSyncTracker>,
@@ -60,7 +65,8 @@ impl Default for MirrorWindowOptions {
             enable_clipboard_sync: true,
             default_height: 840.0,
             always_on_top: false,
-            glass_frame: true,
+            phone_model: None,
+            phone_color: None,
             present_policy: PresentModePolicy::LowLatencyMailbox,
             streaming_profile: StreamingProfile::Balanced,
             av_sync: None,

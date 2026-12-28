@@ -1,6 +1,8 @@
 use crate::after_drop::AfterDrop;
 use crate::hotswap::{spawn_hotswap_supervisor, ActiveTransport, SwappableInputBackend};
 use crate::session_plan::ensure_host_preflight;
+use crate::updates;
+use mirra_core::update::Release;
 use mirra_core::{
     ConnectionType, FileBridgeOverview, InputBackend, KnownPhones, LiveAudioController, MediaItem,
     MirraConfig, MirraError, Point, RemoteFileEntry, Result, ScreenSize, SessionMode,
@@ -26,6 +28,7 @@ use mirra_window::{
     HubDoctorSummary, HubMirrorLaunch, HubMirrorRequest, MirrorWindowOptions,
 };
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -34,6 +37,8 @@ use tracing::{info, warn};
 pub struct CliHubCallbacks {
     rt_handle: tokio::runtime::Handle,
     registry: Arc<CapabilityRegistry>,
+    /// Installer to start when Mirra has ended.
+    update: Mutex<Option<PathBuf>>,
 }
 
 impl CliHubCallbacks {
@@ -41,7 +46,12 @@ impl CliHubCallbacks {
         Self {
             rt_handle,
             registry: Arc::new(CapabilityRegistry::default()),
+            update: Mutex::default(),
         }
+    }
+
+    pub fn chosen_update(&self) -> Option<PathBuf> {
+        self.update.lock().ok()?.take()
     }
 }
 
@@ -264,6 +274,26 @@ impl HubBackendCallbacks for CliHubCallbacks {
         })
     }
 
+    fn find_update(&self) -> Result<Option<Release>> {
+        let found = self.rt_handle.block_on(updates::find());
+        found.map_err(|e| MirraError::Other(format!("{e:#}")))
+    }
+
+    fn load_update(&self, release: &Release, on_progress: &(dyn Fn(u8) + Sync)) -> Result<PathBuf> {
+        let setup = self.rt_handle.block_on(updates::load(release, on_progress));
+        setup.map_err(|e| MirraError::Other(format!("{e:#}")))
+    }
+
+    fn installs_updates(&self) -> bool {
+        updates::is_installed()
+    }
+
+    fn install_after_quit(&self, setup: PathBuf) {
+        if let Ok(mut update) = self.update.lock() {
+            *update = Some(setup);
+        }
+    }
+
     fn run_doctor(&self, config: &MirraConfig) -> HubDoctorSummary {
         let report =
             self.rt_handle
@@ -282,6 +312,17 @@ impl HubBackendCallbacks for CliHubCallbacks {
 
     fn list_audio_devices(&self) -> Vec<String> {
         list_audio_output_devices()
+    }
+
+    fn show_sample_notification(
+        &self,
+        config: &MirraConfig,
+        app: Option<&mirra_core::NotificationApp>,
+    ) {
+        let app = app.cloned();
+        let config = config.clone();
+        // Windows can take a moment, which the main window should not wait for.
+        std::thread::spawn(move || crate::toasts::show_sample(&config, app.as_ref()));
     }
 
     fn open_wifi_share(&self, share: Arc<WifiShare>, config: &MirraConfig) -> Result<()> {
@@ -572,7 +613,8 @@ impl CliHubCallbacks {
                 enable_clipboard_sync: config.enable_clipboard_sync,
                 default_height: config.default_phone_height,
                 always_on_top: config.default_always_on_top,
-                glass_frame: config.ui_glass,
+                phone_model: config.phone_model.clone(),
+                phone_color: config.phone_color.clone(),
                 present_policy: PresentModePolicy::from_profile(config.streaming_profile),
                 streaming_profile: config.streaming_profile,
                 av_sync: Some(shared_av_sync),
@@ -637,7 +679,8 @@ impl CliHubCallbacks {
                 enable_clipboard_sync: config.enable_clipboard_sync,
                 default_height: config.default_phone_height,
                 always_on_top: config.default_always_on_top,
-                glass_frame: config.ui_glass,
+                phone_model: config.phone_model.clone(),
+                phone_color: config.phone_color.clone(),
                 present_policy: PresentModePolicy::from_profile(config.streaming_profile),
                 streaming_profile: config.streaming_profile,
                 av_sync: Some(shared_av_sync),
@@ -654,6 +697,7 @@ impl CliHubCallbacks {
 
     fn start_airplay_mirror(&self, config: &MirraConfig) -> Result<HubMirrorLaunch> {
         ensure_host_preflight(&self.registry, SessionMode::AirPlayViewOnly)?;
+        crate::firewall::wait_for_answer(config.airplay_rtsp_port);
         wait_for_free_port(config.airplay_rtsp_port)?;
         let telemetry = TelemetryTracker::new();
         telemetry.set_requested_fps(config.target_fps);
@@ -749,7 +793,8 @@ impl CliHubCallbacks {
                 enable_clipboard_sync: can_control && config.enable_clipboard_sync,
                 default_height: config.default_phone_height,
                 always_on_top: config.default_always_on_top,
-                glass_frame: config.ui_glass,
+                phone_model: config.phone_model.clone(),
+                phone_color: config.phone_color.clone(),
                 present_policy: PresentModePolicy::from_profile(config.streaming_profile),
                 streaming_profile: config.streaming_profile,
                 av_sync: None,

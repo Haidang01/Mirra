@@ -1,3 +1,4 @@
+use super::update::draw_about_card;
 use crate::hub::model::{HubTab, SpotLesson, UiIntent};
 use crate::i18n::strings;
 use crate::ios_ui::{
@@ -5,11 +6,170 @@ use crate::ios_ui::{
     IosIcon, IosPalette,
 };
 use crate::phone_window::{MAX_LONG_EDGE, MIN_LONG_EDGE};
-use egui::{Align, FontData, FontDefinitions, FontFamily, Layout, RichText};
-use mirra_core::config::{RightClickAction, UiThemeMode, VietnameseInputMode};
-use mirra_core::{AppLanguage, KnownPhones, MirraConfig, ResolvedLanguage, StreamingProfile};
+use egui::{
+    Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Layout, Rect, RichText,
+    Sense, Stroke, StrokeKind, Vec2,
+};
+use mirra_core::config::{NotificationPlace, RightClickAction, UiThemeMode, VietnameseInputMode};
+use mirra_core::update::Update;
+use mirra_core::{
+    AppLanguage, KnownPhones, MirraConfig, NotificationApps, PhoneModel, ResolvedLanguage,
+    StreamingProfile,
+};
 use std::sync::Arc;
 use tracing::info;
+
+/// The colors that the user's iPhone was sold in. `true` when the user picked another one.
+fn draw_phone_colors(
+    ui: &mut egui::Ui,
+    pal: IosPalette,
+    lang: ResolvedLanguage,
+    phone: &PhoneModel,
+    picked: &mut Option<String>,
+) -> bool {
+    let current = phone.color(picked.as_deref());
+    let mut is_changed = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                RichText::new(lang.pick("Màu viền iPhone", "iPhone frame color"))
+                    .size(13.5)
+                    .color(pal.text_primary),
+            );
+            let color = lang.pick(current.vi, current.en);
+            ui.label(
+                RichText::new(format!("{} · {color}", phone.name))
+                    .size(11.5)
+                    .color(pal.text_secondary),
+            );
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for color in phone.colors.iter().rev() {
+                let is_current = color == current;
+                let (rect, dot) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                let name = lang.pick(color.vi, color.en);
+                dot.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::RadioButton,
+                        true,
+                        is_current,
+                        name,
+                    )
+                });
+                let [r, g, b] = color.metal;
+                let painter = ui.painter();
+                painter.circle(
+                    rect.center(),
+                    8.5,
+                    Color32::from_rgb(r, g, b),
+                    Stroke::new(1.0_f32, pal.text_tertiary.gamma_multiply(0.6)),
+                );
+                if is_current || dot.has_focus() {
+                    painter.circle_stroke(rect.center(), 11.5, Stroke::new(2.0_f32, pal.accent));
+                }
+                if dot.on_hover_text(name).clicked() && !is_current {
+                    *picked = Some(color.key.into());
+                    is_changed = true;
+                }
+            }
+        });
+    });
+    if phone.back.is_some() {
+        let note = lang.pick(
+            "Giữ Shift và kéo trên cửa sổ iPhone để xoay xem quanh máy.",
+            "Hold Shift and drag on the iPhone window to look at it from all sides.",
+        );
+        ui.label(RichText::new(note).size(11.4).color(pal.text_tertiary));
+    }
+    is_changed
+}
+
+/// A small screen with the places where notifications can show up.
+fn draw_notification_place(
+    ui: &mut egui::Ui,
+    pal: IosPalette,
+    lang: ResolvedLanguage,
+    config: &mut MirraConfig,
+    intents: &mut Vec<UiIntent>,
+) {
+    use NotificationPlace::*;
+    let name = |place| match place {
+        TopLeft => lang.pick("Góc trên bên trái", "Top left"),
+        TopCenter => lang.pick("Giữa cạnh trên", "Top center"),
+        TopRight => lang.pick("Góc trên bên phải", "Top right"),
+        BottomLeft => lang.pick("Góc dưới bên trái", "Bottom left"),
+        BottomCenter => lang.pick("Giữa cạnh dưới", "Bottom center"),
+        BottomRight => lang.pick("Góc dưới bên phải", "Bottom right"),
+    };
+    ui.horizontal(|ui| {
+        let words = ui.available_width() - 162.0;
+        ui.vertical(|ui| {
+            ui.set_width(words);
+            ui.label(
+                RichText::new(lang.pick("Vị trí trên màn hình", "Place on the screen"))
+                    .size(13.5)
+                    .color(pal.text_primary),
+            );
+            ui.label(
+                RichText::new(name(config.notification_place))
+                    .size(12.6)
+                    .color(pal.accent_text),
+            );
+            let note = lang.pick(
+                "Bấm vào một ô để chọn và xem thử.",
+                "Click a spot to choose it and see a sample.",
+            );
+            ui.label(RichText::new(note).size(11.4).color(pal.text_tertiary));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (screen, _) = ui.allocate_exact_size(Vec2::new(150.0, 86.0), Sense::hover());
+            let back = if pal.is_dark {
+                Color32::from_black_alpha(70)
+            } else {
+                Color32::from_white_alpha(150)
+            };
+            let corner = CornerRadius::same(9);
+            ui.painter().rect_filled(screen, corner, back);
+            let edge = Stroke::new(1.0_f32, pal.text_tertiary);
+            ui.painter()
+                .rect_stroke(screen, corner, edge, StrokeKind::Inside);
+            let places = [
+                [TopLeft, TopCenter, TopRight],
+                [BottomLeft, BottomCenter, BottomRight],
+            ];
+            let cell = Vec2::new(screen.width() / 3.0, screen.height() / 2.0);
+            for (row, places) in places.into_iter().enumerate() {
+                for (column, place) in places.into_iter().enumerate() {
+                    let at = screen.min + Vec2::new(column as f32, row as f32) * cell;
+                    let area = Rect::from_min_size(at, cell);
+                    let response = ui
+                        .interact(area, ui.id().with(("place", row, column)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(name(place));
+                    if response.clicked() {
+                        config.notification_place = place;
+                        intents.push(UiIntent::TryNotificationPlace);
+                    }
+                    let color = if config.notification_place == place {
+                        pal.accent
+                    } else if response.hovered() {
+                        pal.text_secondary
+                    } else {
+                        pal.text_tertiary.gamma_multiply(0.55)
+                    };
+                    let card = Vec2::new(36.0, 15.0);
+                    let align = [Align::Min, Align::Center, Align::Max][column];
+                    let up = if row == 0 { Align::Min } else { Align::Max };
+                    let card =
+                        egui::Align2([align, up]).align_size_within_rect(card, area.shrink(7.0));
+                    ui.painter().rect_filled(card, CornerRadius::same(4), color);
+                }
+            }
+        });
+    });
+}
 
 /// The switch for starting the mirroring from this PC, and the lesson that it needs once.
 fn draw_automatic_picture(
@@ -124,6 +284,7 @@ pub(super) fn draw_ios_settings_tab(
     pal: IosPalette,
     lang: ResolvedLanguage,
     lesson: SpotLesson,
+    (update, installs_itself): (&Update, bool),
     audio_devices: &[String],
     config: &mut MirraConfig,
     intents: &mut Vec<UiIntent>,
@@ -212,25 +373,87 @@ pub(super) fn draw_ios_settings_tab(
             .color(pal.text_tertiary),
         );
 
+        if !config.show_notifications {
+            return;
+        }
+        ios_hairline(ui, pal, 0.0);
+
+        ui.label(
+            RichText::new(lang.pick("Kiểu thông báo", "Notification settings"))
+                .size(13.5)
+                .color(pal.text_primary),
+        );
+        ui.add_space(6.0);
+        if ios_segmented_control(
+            ui,
+            "seg_notifications",
+            &mut config.customize_notifications,
+            &[
+                (false, lang.pick("Mặc định", "Default")),
+                (true, lang.pick("Tùy chỉnh", "Custom")),
+            ],
+            32.0,
+            pal,
+        ) {
+            intents.push(UiIntent::SaveConfig);
+        }
+        if !config.customize_notifications {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(lang.pick(
+                    "Mọi app đều báo, đủ nội dung, ở góc dưới bên phải.",
+                    "Every app notifies, with its text, at the bottom right.",
+                ))
+                .size(11.4)
+                .color(pal.text_tertiary),
+            );
+            return;
+        }
+
         ios_hairline(ui, pal, 0.0);
 
         ui.horizontal(|ui| {
-            let label_color = if config.show_notifications {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            };
             ui.label(
                 RichText::new(lang.pick(
                     "Ẩn nội dung, chỉ hiện tên app",
                     "Hide the text, show only the app",
                 ))
                 .size(13.5)
-                .color(label_color),
+                .color(pal.text_primary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ios_switch(ui, &mut config.hide_notification_text, pal).changed() {
                     intents.push(UiIntent::SaveConfig);
+                }
+            });
+        });
+
+        ios_hairline(ui, pal, 0.0);
+        draw_notification_place(ui, pal, lang, config, intents);
+        ios_hairline(ui, pal, 0.0);
+
+        ui.horizontal(|ui| {
+            let apps = NotificationApps::shared().list();
+            let allowed = apps.iter().filter(|app| app.is_allowed).count();
+            let count = match lang {
+                _ if apps.is_empty() => lang
+                    .pick("Chưa có app nào gửi thông báo", "No app has notified yet")
+                    .into(),
+                ResolvedLanguage::Vi => format!("Đang bật {allowed} trong {} app", apps.len()),
+                ResolvedLanguage::En => format!("{allowed} of {} apps are on", apps.len()),
+            };
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(lang.pick("App được báo", "Apps that may notify"))
+                        .size(13.5)
+                        .color(pal.text_primary),
+                );
+                ui.label(RichText::new(count).size(11.4).color(pal.text_tertiary));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let choose = lang.pick("Chọn app", "Choose");
+                if ios_button(ui, choose, None, IosButtonStyle::Subtle, None, 28.0, pal).clicked() {
+                    intents.push(UiIntent::OpenTab(HubTab::NotificationApps));
                 }
             });
         });
@@ -501,6 +724,15 @@ pub(super) fn draw_ios_settings_tab(
             });
         });
 
+        // Known after the first connection.
+        let phone = config.phone_model.as_deref().and_then(PhoneModel::known);
+        if let Some(phone) = phone {
+            ios_hairline(ui, pal, 0.0);
+            if draw_phone_colors(ui, pal, lang, phone, &mut config.phone_color) {
+                intents.push(UiIntent::SaveConfig);
+            }
+        }
+
         ios_hairline(ui, pal, 0.0);
 
         ui.horizontal(|ui| {
@@ -621,6 +853,7 @@ pub(super) fn draw_ios_settings_tab(
             "seg_right_click",
             &mut config.right_click_action,
             &[
+                (RightClickAction::Menu, s.right_click_menu),
                 (RightClickAction::EdgeSwipeBack, s.right_click_back),
                 (RightClickAction::Home, s.right_click_home),
                 (RightClickAction::None, s.right_click_off),
@@ -760,25 +993,8 @@ pub(super) fn draw_ios_settings_tab(
         }
     });
 
-    // 4. Compact 1-line About footer card
     ui.add_space(12.0);
-    glass_card_full(ui, pal, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(concat!("Mirra v", env!("CARGO_PKG_VERSION")))
-                        .size(13.2)
-                        .strong()
-                        .color(pal.text_primary),
-                );
-                ui.label(
-                    RichText::new(s.about_subtitle)
-                        .size(11.4)
-                        .color(pal.text_tertiary),
-                );
-            });
-        });
-    });
+    draw_about_card(ui, pal, lang, update, installs_itself, config, intents);
 }
 
 /// Loads native Windows Segoe UI font (for Vietnamese glyphs) AND the bundled official
