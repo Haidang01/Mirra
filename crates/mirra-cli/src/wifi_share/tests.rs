@@ -161,8 +161,12 @@ fn closing_ends_the_page() {
     page.share.close();
     let is_gone = (0..40).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
-        page.runtime
-            .block_on(async { reqwest::get(&address).await.is_err() })
+        // The page of another test may be at the same port now. It does not know this address.
+        page.runtime.block_on(async {
+            reqwest::get(&address)
+                .await
+                .map_or(true, |reply| reply.status() == 404)
+        })
     });
     assert!(is_gone);
 }
