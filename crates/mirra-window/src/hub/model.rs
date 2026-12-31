@@ -674,6 +674,8 @@ pub(crate) enum UiIntent {
     PhoneScale(f64),
     ToggleMiniMode,
     RefreshAudioDevices,
+    /// The list of output devices was opened.
+    ListAudioDevices,
     SaveConfig,
     /// The user chose a place for the notifications.
     TryNotificationPlace,

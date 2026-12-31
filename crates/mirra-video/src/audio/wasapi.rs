@@ -1,6 +1,6 @@
 use super::resampler::{AudioDriftController, StatefulCubicResampler};
 use super::ring_buffer::{ConsumerSmoothState, SpscAudioRing};
-use super::{AudioOutputConfig, AudioStats};
+use super::{list_audio_output_devices, AudioOutputConfig, AudioStats};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SupportedStreamConfig};
 use mirra_core::{MirraError, Result};
@@ -78,6 +78,35 @@ impl Drop for AudioOutput {
             }
         }
     }
+}
+
+fn default_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.name().ok())
+}
+
+/// The device the sound should move to, if it is not the one that plays now: the chosen device
+/// once it is there again, or the default device while the chosen one is missing or none is
+/// chosen.
+fn better_device(
+    active: &str,
+    chosen: Option<&str>,
+    default: impl FnOnce() -> Option<String>,
+    devices: impl FnOnce() -> Vec<String>,
+) -> Option<String> {
+    if let Some(chosen) = chosen {
+        if active.eq_ignore_ascii_case(chosen) {
+            return None;
+        }
+        if let Some(back) = devices()
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(chosen))
+        {
+            return Some(back);
+        }
+    }
+    default().filter(|name| name != active)
 }
 
 struct OpenedAudioMeta {
@@ -221,35 +250,31 @@ impl AudioOutput {
 
                 match opened {
                     Ok((meta, stream)) => {
-                        let follow_windows_default = cfg.device_name.is_none();
                         let active_device_name = meta.device_name.clone();
                         let health_watch = Arc::clone(&meta.stream_healthy);
                         let _ = init_tx.send(Ok(meta));
                         // Keep `stream` alive on its owning WASAPI thread until `AudioOutput` drops.
-                        // When following Windows' default output device (`device_name == None`),
-                        // poll every 1.5s so plugging headphones or switching default output
-                        // seamlessly triggers automatic stream reopen without restarting mirror.
+                        // Poll every 1.5s so that switching the default output, or the return of
+                        // the chosen headphones, moves the sound there without restarting mirror.
                         loop {
                             match stop_rx.recv_timeout(Duration::from_millis(1500)) {
                                 Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                                     break;
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if follow_windows_default
-                                        && health_watch.load(Ordering::Acquire)
-                                    {
-                                        if let Some(cur_name) = cpal::default_host()
-                                            .default_output_device()
-                                            .and_then(|d| d.name().ok())
-                                        {
-                                            if cur_name != active_device_name {
-                                                info!(
-                                                    "Windows default audio output changed: '{}' -> '{}'; signaling seamless reopen",
-                                                    active_device_name, cur_name
-                                                );
-                                                health_watch.store(false, Ordering::Release);
-                                            }
-                                        }
+                                    if !health_watch.load(Ordering::Acquire) {
+                                        continue;
+                                    }
+                                    if let Some(better) = better_device(
+                                        &active_device_name,
+                                        cfg.device_name.as_deref(),
+                                        default_device_name,
+                                        list_audio_output_devices,
+                                    ) {
+                                        info!(
+                                            "The sound moves from '{active_device_name}' to '{better}'"
+                                        );
+                                        health_watch.store(false, Ordering::Release);
                                     }
                                 }
                             }
@@ -749,7 +774,42 @@ impl Drop for MmcssProAudioGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::list_audio_output_devices;
+
+    const SPEAKERS: &str = "Speakers";
+    const HEADPHONES: &str = "Headphones";
+
+    fn better(active: &str, chosen: Option<&str>, default: &str, there: &[&str]) -> Option<String> {
+        better_device(
+            active,
+            chosen,
+            || Some(default.to_string()),
+            || there.iter().map(|name| name.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn sound_follows_the_default_device_when_none_is_chosen() {
+        let there = [SPEAKERS, HEADPHONES];
+        assert_eq!(better(SPEAKERS, None, SPEAKERS, &there), None);
+        assert_eq!(
+            better(SPEAKERS, None, HEADPHONES, &there).as_deref(),
+            Some(HEADPHONES)
+        );
+    }
+
+    #[test]
+    fn sound_returns_to_the_chosen_headphones() {
+        let chosen = Some(HEADPHONES);
+        assert_eq!(better(SPEAKERS, chosen, SPEAKERS, &[SPEAKERS]), None);
+        assert_eq!(
+            better(SPEAKERS, chosen, SPEAKERS, &[SPEAKERS, HEADPHONES]).as_deref(),
+            Some(HEADPHONES)
+        );
+        assert_eq!(
+            better(HEADPHONES, chosen, SPEAKERS, &[SPEAKERS, HEADPHONES]),
+            None
+        );
+    }
 
     #[test]
     #[ignore = "native Windows WASAPI endpoint test"]

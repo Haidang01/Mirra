@@ -1253,6 +1253,9 @@ impl ControlHubApp {
                     self.mini_mode = !self.mini_mode;
                     self.sync_window_size();
                 }
+                UiIntent::ListAudioDevices => {
+                    self.audio_devices = self.callbacks.list_audio_devices();
+                }
                 UiIntent::RefreshAudioDevices => {
                     self.audio_devices = self.callbacks.list_audio_devices();
                     let lang = self.config.language.resolve();

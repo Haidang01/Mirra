@@ -633,7 +633,7 @@ pub(super) fn draw_ios_settings_tab(
             .audio_output_device
             .as_deref()
             .unwrap_or(s.setting_system_default);
-        egui::ComboBox::from_id_salt("mirra_audio_output_device")
+        let device_list = egui::ComboBox::from_id_salt("mirra_audio_output_device")
             .width(ui.available_width())
             .selected_text(current_dev_label)
             .show_ui(ui, |ui| {
@@ -653,6 +653,10 @@ pub(super) fn draw_ios_settings_tab(
                     }
                 }
             });
+        if device_list.response.clicked() {
+            intents.push(UiIntent::ListAudioDevices);
+            ui.ctx().request_repaint();
+        }
     });
 
     // 2. APPEARANCE & WINDOW

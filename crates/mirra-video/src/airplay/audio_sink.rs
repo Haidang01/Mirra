@@ -196,6 +196,36 @@ impl AirPlayPcmSink {
         }
     }
 
+    /// Opens the output again when its device is gone or another one should play. Headphones that
+    /// just came back may not open at once, so a failed attempt is repeated.
+    fn recover_output(&mut self) {
+        let wait = match &self.output {
+            Some(out) if out.is_healthy() => return,
+            Some(_) => Duration::from_millis(500),
+            None => Duration::from_secs(2),
+        };
+        let recovered_at = self.last_recover_at;
+        if self.output.is_none() && recovered_at.is_none() {
+            return;
+        }
+        if recovered_at.is_some_and(|at| at.elapsed() < wait) {
+            return;
+        }
+        let state = self.ctrl_rx.borrow().clone();
+        if !state.enabled {
+            return;
+        }
+        self.last_recover_at = Some(Instant::now());
+        info!("Opening the AirPlay audio output again");
+        self.output = None;
+        self.open_output(state.device_name.clone());
+        if let Some(out) = &self.output {
+            let ap_gain = f32::from_bits(self.airplay_gain_bits.load(Ordering::Relaxed));
+            out.set_muted(state.muted);
+            out.set_volume((state.volume * ap_gain).clamp(0.0, 1.0));
+        }
+    }
+
     fn apply_control_state(&mut self, state: &AudioControlState) {
         if !state.enabled {
             if self.output.take().is_some() {
@@ -212,25 +242,7 @@ impl AirPlayPcmSink {
             self.open_output(state.device_name.clone());
         }
 
-        if let Some(ref out) = self.output {
-            if !out.is_healthy()
-                && self
-                    .last_recover_at
-                    .map(|t| t.elapsed() >= Duration::from_millis(500))
-                    .unwrap_or(true)
-            {
-                self.last_recover_at = Some(Instant::now());
-                let state = self.ctrl_rx.borrow().clone();
-                warn!("AirPlay WASAPI endpoint invalidated; auto-reopening audio device...");
-                self.output = None;
-                self.open_output(state.device_name.clone());
-                if let Some(new_out) = &self.output {
-                    let ap_gain = f32::from_bits(self.airplay_gain_bits.load(Ordering::Relaxed));
-                    new_out.set_muted(state.muted);
-                    new_out.set_volume((state.volume * ap_gain).clamp(0.0, 1.0));
-                }
-            }
-        }
+        self.recover_output();
 
         if let Some(out) = &self.output {
             let ap_gain = f32::from_bits(self.airplay_gain_bits.load(Ordering::Relaxed));
@@ -272,25 +284,7 @@ impl AirPlayPcmSink {
             }
         }
 
-        if let Some(ref out) = self.output {
-            if !out.is_healthy()
-                && self
-                    .last_recover_at
-                    .map(|t| t.elapsed() >= Duration::from_millis(500))
-                    .unwrap_or(true)
-            {
-                self.last_recover_at = Some(Instant::now());
-                let state = self.ctrl_rx.borrow().clone();
-                warn!("AirPlay WASAPI endpoint invalidated; auto-reopening audio device...");
-                self.output = None;
-                self.open_output(state.device_name.clone());
-                if let Some(new_out) = &self.output {
-                    let ap_gain = f32::from_bits(self.airplay_gain_bits.load(Ordering::Relaxed));
-                    new_out.set_muted(state.muted);
-                    new_out.set_volume((state.volume * ap_gain).clamp(0.0, 1.0));
-                }
-            }
-        }
+        self.recover_output();
 
         if let Some(out) = &self.output {
             out.push_pcm_f32(samples, rate_hz, channels);
